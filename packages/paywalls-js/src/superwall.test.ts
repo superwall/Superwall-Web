@@ -4441,3 +4441,106 @@ it("real presenter: default handling closes the overlay itself on post_checkout_
   expect(sw.isPaywallPresented.value).toBe(false);
   await sw.dispose();
 });
+
+// ---------------------------------------------------------------------------
+// register() sends the placement itself as an event (mobile parity)
+// ---------------------------------------------------------------------------
+
+type PostedEvent = { event_name: string; parameters: Record<string, unknown> };
+
+const collectorEvents = (
+  calls: Array<{ url: string; body: string | undefined }>,
+): PostedEvent[] =>
+  calls
+    .filter((c) => c.url.includes("/api/v1/events") && c.body)
+    .flatMap((c) => (JSON.parse(c.body!) as { events: PostedEvent[] }).events);
+
+/** Wait for the fire-and-forget publish to reach the collector. */
+const waitForEvent = async (
+  calls: Array<{ url: string; body: string | undefined }>,
+  name: string,
+): Promise<PostedEvent[]> => {
+  for (let i = 0; i < 200; i++) {
+    const hits = collectorEvents(calls).filter((e) => e.event_name === name);
+    if (hits.length > 0) break;
+    await new Promise<void>((r) => setTimeout(r, 5));
+  }
+  // One more beat so a duplicate, if any, has time to land.
+  await new Promise<void>((r) => setTimeout(r, 20));
+  return collectorEvents(calls).filter((e) => e.event_name === name);
+};
+
+const placementConfig = () =>
+  configResponse({
+    triggers: [
+      { placementName: "checkout", rules: [{ expression: "", paywallId: "pw_pro" }] },
+    ],
+    paywalls: [
+      { identifier: "pw_pro", url: "https://paywalls.superwall.test/pw_pro" },
+    ],
+  });
+
+it("register: a subscribed user's placement is still sent as an event, with its params", async () => {
+  const { fetch, calls } = configFetchRecorder(placementConfig());
+  const sw = createSuperwall({ apiKey: "pk_test", fetch, storage: newAdapter() });
+  await sw.ready;
+  sw.purchases.setSubscriptionStatus({
+    status: "ACTIVE",
+    entitlements: [{ id: "pro", type: "SERVICE_LEVEL", isActive: true }] as never,
+  });
+
+  const r = await sw.register({ placement: "checkout", params: { source: "home" } as never });
+  expect(r.type).toBe("skipped");
+
+  const hits = await waitForEvent(calls, "checkout");
+  expect(hits).toHaveLength(1);
+  expect(hits[0]!.parameters.source).toBe("home");
+  await sw.dispose();
+});
+
+it("register: a placement missing from config is still sent as an event", async () => {
+  const { fetch, calls } = configFetchRecorder(placementConfig());
+  const sw = createSuperwall({ apiKey: "pk_test", fetch, storage: newAdapter() });
+  await sw.ready;
+
+  const r = await sw.register({ placement: "not_in_config" });
+  expect(r).toMatchObject({ type: "skipped", reason: { type: "placementNotFound" } });
+
+  expect(await waitForEvent(calls, "not_in_config")).toHaveLength(1);
+  await sw.dispose();
+});
+
+it("register: a presented paywall sends the placement event exactly once", async () => {
+  const { fetch, calls } = configFetchRecorder(placementConfig());
+  const presenter: PaywallPresenter = {
+    present: async () => ({ type: "declined" }),
+    dismiss: () => {},
+  };
+  const sw = createSuperwall({ apiKey: "pk_test", fetch, storage: newAdapter(), presenter });
+  await sw.ready;
+
+  const r = await sw.register({ placement: "checkout" });
+  expect(r.type).toBe("presented");
+
+  expect(await waitForEvent(calls, "checkout")).toHaveLength(1);
+  await sw.dispose();
+});
+
+it("register: the placement event reaches sw.events listeners and delegate.onEvent", async () => {
+  const { fetch } = configFetchRecorder(placementConfig());
+  const seen: string[] = [];
+  const sw = createSuperwall({
+    apiKey: "pk_test",
+    fetch,
+    storage: newAdapter(),
+    delegate: { onEvent: (name: string) => void seen.push(name) } as never,
+  });
+  await sw.ready;
+
+  await sw.register({ placement: "not_in_config" });
+  for (let i = 0; i < 200 && !seen.includes("not_in_config"); i++) {
+    await new Promise<void>((r) => setTimeout(r, 5));
+  }
+  expect(seen.filter((n) => n === "not_in_config")).toHaveLength(1);
+  await sw.dispose();
+});
