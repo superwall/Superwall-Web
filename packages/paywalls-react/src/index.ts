@@ -1,4 +1,4 @@
-// @superwall/paywalls-react — React 19 bindings for the Superwall Web SDK.
+// @superwall/paywalls-react — React bindings (React 18 and 19) for the Superwall Web SDK.
 // See /Users/ianrumac/Workspace/Superwall/Superwall-Web/API.md §9.
 
 export { SDK_VERSION } from "@superwall/paywalls-js";

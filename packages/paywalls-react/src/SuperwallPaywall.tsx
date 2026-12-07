@@ -1,4 +1,11 @@
-import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import {
+  type ReactElement,
+  type ReactNode,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import type { PlacementParams, StripeMetadata } from "@superwall/paywalls-js";
 import { createBrowserPresenter } from "@superwall/paywalls-js/browser";
 import type { PaywallPresentationHandlerHooks } from "./hooks.ts";
@@ -44,7 +51,7 @@ export function SuperwallPaywall({
   onDismiss,
   onSkip,
   onError,
-}: SuperwallPaywallProps) {
+}: SuperwallPaywallProps): ReactElement {
   const sw = useSuperwall();
   const [unlocked, setUnlocked] = useState(false);
   const [presenting, setPresenting] = useState(false);

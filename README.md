@@ -10,7 +10,7 @@ TypeScript SDK for **Superwall** in the browser, on the server, and inside React
 |---|---|---|
 | [`@superwall/paywalls-js`](./packages/paywalls-js) | Headless core: **No DOM refs at module load.** | Node, Bun, edge, workers, SSR, browser |
 | [`@superwall/paywalls-js/browser`](./packages/paywalls-js/src/browser) | `createBrowserPresenter` `createBrowserStorage` | Browser only |
-| [`@superwall/paywalls-react`](./packages/paywalls-react) | `<SuperwallProvider>`, `useSuperwall`, `useSignal`, `useUser`, `usePlacement`, `useSuperwallEvent`, `useDelegate`. React 19. | Browser (SSR-safe imports) |
+| [`@superwall/paywalls-react`](./packages/paywalls-react) | `<SuperwallProvider>`, `useSuperwall`, `useSignal`, `useUser`, `usePlacement`, `useSuperwallEvent`, `useDelegate`. React 18 and 19. | Browser (SSR-safe imports) |
 | [`@superwall/example-browser`](./example/example-browser) | Runnable Bun + vanilla TS demo. | Browser |
 
 ESM-only.
@@ -82,7 +82,7 @@ If you only `import { user }`, the rest is dead code → ESM bundlers drop it.
 
 ---
 
-## Quick start — React 19
+## Quick start — React (18 and 19)
 
 ```tsx
 import { SuperwallProvider, useUser, usePlacement } from "@superwall/paywalls-react";
@@ -114,7 +114,9 @@ function Home() {
 
 ### Gating render on configuration (optional)
 
-Public methods wait for the initial configure pass internally, so you don't need a Suspense boundary for correctness. Use one only if you want a fallback while initial config + enrichment land:
+Public methods wait for the initial configure pass internally, so you don't need to gate rendering for correctness. Gate only if you want a fallback while initial config + enrichment land.
+
+On React 19, suspend on `sw.ready` with `use()`:
 
 ```tsx
 import { use, Suspense } from "react";
@@ -132,7 +134,39 @@ function ConfigGate({ children }: { children: React.ReactNode }) {
 </SuperwallProvider>
 ```
 
-> **SSR caveat.** `use(sw.ready)` will suspend during server render — render eagerly server-side. The Provider hydrates with seeded identity from cookies; client-side re-render is automatic if the resolved identity differs.
+React 18 has no `use()`. Wait for `sw.ready` in an effect and gate on state instead (this works on React 19 too):
+
+```tsx
+import { useEffect, useState } from "react";
+import { useSuperwall } from "@superwall/paywalls-react";
+
+function ConfigGate({ children }: { children: React.ReactNode }) {
+  const sw = useSuperwall();
+  const [settled, setSettled] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    setSettled(false);
+    const done = () => {
+      if (!cancelled) setSettled(true);
+    };
+    sw.ready.then(done, done);               // render once ready settles, even if it rejects
+    return () => {
+      cancelled = true;
+    };
+  }, [sw]);
+
+  return <>{settled ? children : <Loading />}</>;
+}
+
+<SuperwallProvider apiKey="pk_…">
+  <ConfigGate><Home /></ConfigGate>
+</SuperwallProvider>
+```
+
+The two gates differ when `sw.ready` rejects: `use()` throws to the nearest error boundary, and the effect version renders `children` anyway.
+
+> **SSR caveat.** `use(sw.ready)` will suspend during server render — render eagerly server-side. The effect-based gate renders its fallback on the server, since effects don't run there. The Provider hydrates with seeded identity from cookies; client-side re-render is automatic if the resolved identity differs.
 
 ---
 
@@ -249,7 +283,7 @@ Superwall-Web/
       src/                                # public modules
       src/internal/                       # Effect-only (not exported from barrel)
       src/browser/                        # browser presenter + storage
-    paywalls-react/                       # React 19 bindings
+    paywalls-react/                       # React bindings (18 and 19)
   example/
     example-browser/                      # runnable Bun + TS demo
 ```

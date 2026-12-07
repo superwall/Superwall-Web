@@ -5,6 +5,11 @@ Versions apply to every published package in lockstep (see `scripts/version.ts`)
 
 ## Unreleased
 
+### Added
+
+- `@superwall/paywalls-react` supports React 18 as well as React 19. Its `react` peer range is now `^18.0.0 || ^19.0.0` (it was `^19.0.0`), so installing it next to React 18 no longer fails or warns about the peer. The provider, hooks and `<SuperwallPaywall>` already used only APIs that React 18 has, and CI now runs the package's tests, typecheck and build against both majors. `use(sw.ready)` needs React 19. On React 18, wait for `sw.ready` in an effect and gate on state (see the README)
+- `<SuperwallProvider>` and `<SuperwallPaywall>` declare a `ReactElement` return type. Their published declarations used `React.JSX.Element`, which `@types/react` only has from 18.2.6
+
 ### Fixed
 
 - Every request now sends `X-App-Install-Date`, the ISO time of the browser's first `configure()` (the same value as the `$appInstallDate` device attribute). Ingest reads install dates only from this header, so web apps had no install cohorts and install-cohorted dashboard charts, such as Paywall rate, read 0%. The paywall iframe reports its own `paywall_open` through the paywall worker, so its events carry the same date as `x-app-install-date`. The header is left out until the first-seen time is known and only goes to Superwall's own hosts (or a custom environment's). Events sent by earlier versions still have no install date
