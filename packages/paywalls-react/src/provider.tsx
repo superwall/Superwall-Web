@@ -9,12 +9,14 @@
 //
 // SSR-safe: on the server, `createSuperwall` is called with whatever
 // identity seed the consumer passes; rendered children are eager (don't
-// gate with `use(sw.ready)` server-side per API.md §9.2).
+// gate on `sw.ready` server-side per API.md §9.2 — neither with
+// `use(sw.ready)` on React 19 nor with an effect + state on React 18).
 
 import {
   createContext,
   useContext,
   useMemo,
+  type ReactElement,
   type ReactNode,
 } from "react";
 import {
@@ -72,7 +74,7 @@ export interface SuperwallProviderProps extends CreateSuperwallOptions {
 export const SuperwallProvider = ({
   children,
   ...opts
-}: SuperwallProviderProps) => {
+}: SuperwallProviderProps): ReactElement => {
   // Acquire the registry-cached instance for this apiKey (first call
   // creates; subsequent calls reuse — see registry comment above).
   // `useMemo` keyed by apiKey is sufficient: changing `apiKey` swaps the

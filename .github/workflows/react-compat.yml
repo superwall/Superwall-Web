@@ -1,0 +1,76 @@
+name: React compatibility
+
+# Runs the @superwall/paywalls-react tests, typecheck and build against every
+# React major in its peer range (`^18.0.0 || ^19.0.0`).
+#
+# The repo's devDependencies and bun.lock stay on React 19. The React 18 leg
+# installs from the committed lockfile first (so `--frozen-lockfile` still
+# guards it), then swaps react, react-dom and their types to 18 in the
+# package only. That rewrites package.json and bun.lock in the runner's
+# checkout, which is thrown away — nothing is committed.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+concurrency:
+  group: react-compat-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  paywalls-react:
+    name: paywalls-react (React ${{ matrix.react }})
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read # checkout only
+    strategy:
+      fail-fast: false
+      matrix:
+        react: ["18", "19"]
+    env:
+      REACT_MAJOR: ${{ matrix.react }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          # Keep in sync with `packageManager` in the root package.json.
+          bun-version: "1.3.11"
+
+      - name: Install
+        run: bun install --frozen-lockfile
+
+      - name: Switch paywalls-react to React 18
+        if: matrix.react == '18'
+        working-directory: packages/paywalls-react
+        run: bun add -d react@^18 react-dom@^18 @types/react@^18 @types/react-dom@^18
+
+      - name: Check the installed React major
+        # Fails if the swap above didn't take effect (or the default moved
+        # off 19), so a leg can't pass against the wrong React.
+        working-directory: packages/paywalls-react
+        run: |
+          set -euo pipefail
+          for pkg in react react-dom @types/react @types/react-dom; do
+            version=$(jq -r .version "node_modules/$pkg/package.json")
+            echo "$pkg@$version"
+            case "$version" in
+              "$REACT_MAJOR".*) ;;
+              *) echo "expected $pkg $REACT_MAJOR.x"; exit 1 ;;
+            esac
+          done
+
+      - name: Build, test, typecheck
+        # turbo builds the workspace packages paywalls-react depends on first.
+        run: bunx turbo run build test typecheck --filter=@superwall/paywalls-react
+
+      - name: Typecheck the emitted declarations
+        # `typecheck` runs with skipLibCheck, which skips every .d.ts. Check
+        # the published declarations against this React's types as well.
+        working-directory: packages/paywalls-react
+        run: >-
+          bunx tsc --noEmit --skipLibCheck false --strict
+          --target esnext --module preserve --moduleResolution bundler
+          --jsx react-jsx --lib esnext,dom
+          dist/index.d.ts

@@ -1,6 +1,6 @@
 # @superwall/paywalls-react
 
-React 19 bindings for the Superwall web SDK — a provider + hooks over
+React bindings for the Superwall web SDK (React 18 and 19) — a provider + hooks over
 [`@superwall/paywalls-js`](https://www.npmjs.com/package/@superwall/paywalls-js).
 
 ```sh
