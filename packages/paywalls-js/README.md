@@ -67,6 +67,13 @@ const result = await sw.register({
 });
 // result.type: "presented" | "skipped" | "error"
 ```
+
+Every `register()` also sends the placement as an event named after it, with
+`params` as its properties — the same as `sw.track("campaign_trigger", params)`,
+so don't call both. It is sent whatever the outcome (presented, skipped because
+the user is subscribed, placement not in config), but not when `stripeMetadata`
+fails validation.
+
 ### Stripe metadata
 
 Attach your own metadata to the Stripe Checkout Session and subscription a
