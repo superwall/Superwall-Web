@@ -5,6 +5,10 @@ Versions apply to every published package in lockstep (see `scripts/version.ts`)
 
 ## Unreleased
 
+### Added
+
+- `sw.purchases.completePendingPurchase()`, `abandonPendingPurchase()` and `getPendingPurchase()`, for a custom `purchaseController` that redirects the buyer to its own checkout. The page unloads mid-purchase, so the SDK now keeps the product and the paywall, placement and experiment it was bought from in storage (`superwall.pendingPurchase`, 24 hours) whenever the controller answers `pending` or the page navigates away before it answers. Call `completePendingPurchase()` on your success page to fire `transaction_complete` and `subscription_start` with that attribution, or `abandonPendingPurchase()` on your cancel page to fire `transaction_abandon`. Without this a redirected purchase was never reported and the paywall showed no conversion. Neither call grants access; `sw.reset()` discards the record
+
 ### Changed
 
 - A custom `purchaseController` now replaces the hosted paywall's checkout entirely. Before, it was only called for paywalls you render yourself (`register({ paywall })`); a Superwall paywall ignored it and ran Stripe regardless. Now the paywall's buy button calls your `purchase(product)`, with the real product from config (store and entitlements), and its restore button calls your `restorePurchases()` instead of closing the paywall as restored without asking. `purchased` closes the paywall and resolves `register()` as purchased; `cancelled` and `failed` keep it up; `pending` keeps it up and reports nothing, for a redirect to your own checkout or billing portal. The SDK tells the paywall through `hasExternalPurchaseController` (in `#init` and `template_variables.device`) and reports each outcome back to it. **The paywall runtime must honour that flag before this is relied on** — an older runtime still opens its own Stripe checkout next to yours. Nothing changes without a `purchaseController`

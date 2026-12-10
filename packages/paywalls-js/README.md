@@ -384,11 +384,50 @@ What `purchase` returns decides what happens next:
 | --- | --- | --- |
 | `{ type: "purchased" }` | closes; `register()` resolves `purchased` and runs `feature` | `transaction_complete`, `subscription_start` |
 | `{ type: "cancelled" }` | stays up | `transaction_abandon` |
-| `{ type: "pending" }` | stays up | none — use it when you redirect away, or the payment settles later |
+| `{ type: "pending" }` | stays up | none yet — you handed the purchase off; finish it as below |
 | `{ type: "failed", error }` (or a throw) | stays up | `transaction_fail` |
 
 `restorePurchases` closes the paywall on `restored` and keeps it up on
 `failed`; the SDK fires `restore_start` and `restore_complete` / `restore_fail`.
+
+### Redirecting to your checkout
+
+When `purchase` sends the buyer to another page in the same tab, the page
+unloads and the paywall goes with it: `register()` never resolves and its
+`feature` never runs. The SDK keeps the purchase — product, paywall,
+placement, experiment — in storage for 24 hours so the page they come back to
+can finish it:
+
+```ts
+// your checkout's success page, once you've confirmed the payment
+const purchase = await sw.purchases.completePendingPurchase();
+if (purchase) {
+  sw.purchases.setSubscriptionStatus({ status: "ACTIVE", entitlements });
+  // purchase.product, purchase.paywallInfo — redo what `feature` would have
+}
+
+// your checkout's cancel page
+await sw.purchases.abandonPendingPurchase();
+```
+
+`completePendingPurchase()` fires `transaction_complete` and
+`subscription_start` with the original paywall's attribution, so the purchase
+counts against the paywall and experiment that earned it. Skip it and the
+paywall records an open with no conversion. `abandonPendingPurchase()` fires
+`transaction_abandon`. Each resolves `null` when there is nothing waiting, so
+calling them on every load of those pages is safe;
+`sw.purchases.getPendingPurchase()` reads the purchase without settling it.
+
+The record is kept whenever your controller answers `pending`, and also when
+the page navigates away before it answers — so `location.assign(url)` with no
+`return` works too.
+
+If you can open checkout in a new tab or a popup instead, don't answer
+`pending`: keep the `purchase` promise open until your backend confirms the
+payment, then resolve `{ type: "purchased" }`. The page never unloads, so the
+paywall closes, the events fire and `feature` runs with no return-page code.
+
+### Access
 
 With your own controller, **access is yours to report**. The SDK doesn't grant
 entitlements after `purchased`, doesn't poll for them, and doesn't redeem a

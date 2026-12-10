@@ -24,6 +24,7 @@ import type {
   SurveyPresenter,
 } from "./presenter.ts";
 import { createCustomPaywallPresenter } from "./internal/customPaywallPresenter.ts";
+import { createPendingPurchaseStore } from "./internal/pendingPurchase.ts";
 import { validateStripeMetadata, type StripeMetadata } from "./internal/stripeMetadata.ts";
 import { presentSurveyIfAvailable } from "./internal/survey.ts";
 import { asReadable, createSignal, type Readable } from "./signal.ts";
@@ -52,6 +53,7 @@ import {
   type PaywallResult,
   type PaywallSkippedReason,
   type PlacementParams,
+  type PendingPurchase,
   type PurchaseController,
   type PurchaseResult,
   type RestorationResult,
@@ -331,6 +333,30 @@ export interface PurchasesNamespace {
    *  1h `exp`. Best-effort: `null` when the backend isn't issuing tokens. For
    *  reactive reads, see `sw.entitlementsToken`. */
   getEntitlementsToken(): string | null;
+  /**
+   * The purchase your `PurchaseController` handed off, if one is waiting:
+   * it answered `pending`, or the page navigated away (a redirect to a hosted
+   * checkout or billing portal) before it answered. `null` when there is
+   * none, or it is older than 24 hours. Survives the navigation, so call it
+   * on the page the buyer returns to.
+   */
+  getPendingPurchase(): Promise<PendingPurchase | null>;
+  /**
+   * Report the handed-off purchase as paid: fires `transaction_complete` and
+   * `subscription_start` with the paywall, placement and experiment it
+   * started from, then forgets it. Call it on your checkout's success page,
+   * once you know the payment went through. Resolves with the purchase, or
+   * `null` when there was none (so calling it twice reports once).
+   *
+   * It doesn't grant access — report that with `setSubscriptionStatus`.
+   */
+  completePendingPurchase(): Promise<PendingPurchase | null>;
+  /**
+   * Report the handed-off purchase as given up: fires `transaction_abandon`,
+   * then forgets it. Call it on your checkout's cancel page. Resolves with
+   * the purchase, or `null` when there was none.
+   */
+  abandonPendingPurchase(): Promise<PendingPurchase | null>;
   // `purchase(product)` is deliberately absent: under the default
   // automaticPurchaseController it only resolves while a paywall is presenting
   // and the user completes Stripe checkout in parallel, so standalone it does
@@ -1740,6 +1766,8 @@ export const createSuperwall = (opts: CreateSuperwallOptions): Superwall => {
       attrsSig.set({} as UserAttributes);
       intAttrsSig.set({});
       lastRestoreAtSig.set(null);
+      // A hand-off belongs to the user who started it.
+      yield* Effect.promise(() => pendingPurchases.clear());
       const assignments = yield* AssignmentService;
       yield* assignments.reset();
       const storage = yield* StorageService;
@@ -2341,7 +2369,8 @@ export const createSuperwall = (opts: CreateSuperwallOptions): Superwall => {
             ...(hasExternalPurchaseController && { hasExternalPurchaseController }),
           },
           ...(hasExternalPurchaseController && {
-            purchase: (product: Product) => purchaseViaController(product),
+            purchase: (product: Product) =>
+              withPendingRecord(product, info, () => purchaseViaController(product)),
             restore: () =>
               runRestore().then(
                 (r): RestorationResult => r,
@@ -2651,7 +2680,7 @@ export const createSuperwall = (opts: CreateSuperwallOptions): Superwall => {
     if (args.paywall) {
       return Promise.resolve(
         createCustomPaywallPresenter(args.paywall, {
-          purchase: (product) => directPurchase(product),
+          purchase: (product, info) => directPurchase(product, info),
           restore: () => runRestore(),
         }),
       );
@@ -3076,6 +3105,61 @@ export const createSuperwall = (opts: CreateSuperwallOptions): Superwall => {
    *  paywall's built-in checkout, not just the custom-paywall `buy()`. */
   const hasExternalPurchaseController = opts.purchaseController !== undefined;
 
+  const pendingPurchases = createPendingPurchaseStore(rawStorageAdapter);
+
+  /** Run a developer-controller purchase with a record of it in storage, so
+   *  it can still be reported if it is handed off: kept when the controller
+   *  answers `pending` or the page unloads before it answers, removed on any
+   *  other answer. The built-in controller never hands off, so it's skipped. */
+  const withPendingRecord = async (
+    product: Product,
+    info: PaywallInfo | undefined,
+    run: () => Promise<PurchaseResult>,
+  ): Promise<PurchaseResult> => {
+    if (!hasExternalPurchaseController || !info) return run();
+    // Not awaited, so a slow adapter can't delay the checkout. The write is
+    // queued as a microtask, which still runs before the page can unload if
+    // the controller navigates straight away, and the store keeps the later
+    // `clear` behind it.
+    void pendingPurchases.save(product, info);
+    let handedOff = false;
+    try {
+      const result = await run();
+      handedOff = result.type === "pending";
+      return result;
+    } finally {
+      if (!handedOff) void pendingPurchases.clear();
+    }
+  };
+
+  /** Settle the stored hand-off: take it (so a second call finds nothing)
+   *  and publish what became of it. */
+  const settlePendingPurchase = async (
+    outcome: "completed" | "abandoned",
+  ): Promise<PendingPurchase | null> => {
+    const pending = await pendingPurchases.take();
+    if (!pending) return null;
+    const { product, paywallInfo: paywall_info } = pending;
+    runFireAndForget(
+      "transactions",
+      `pending purchase ${outcome}: publish failed`,
+      Effect.gen(function* () {
+        const bus = yield* EventBus;
+        if (outcome === "completed") {
+          yield* bus.publish("transaction_complete", {
+            product,
+            paywall_info,
+            product_identifier: product.id,
+          });
+          yield* bus.publish("subscription_start", { product, paywall_info });
+        } else {
+          yield* bus.publish("transaction_abandon", { product, paywall_info });
+        }
+      }),
+    );
+    return pending;
+  };
+
   /** The hosted paywall's `purchase` message, routed to the developer's
    *  controller. Never rejects. The presenter reports the transaction events
    *  (with `paywall_info`), so this doesn't. */
@@ -3096,6 +3180,8 @@ export const createSuperwall = (opts: CreateSuperwallOptions): Superwall => {
    *  its purchase button through here. */
   const directPurchase = async (
     product: Product,
+    /** The custom paywall it was bought from, when there is one. */
+    info?: PaywallInfo,
   ): Promise<
     { type: "purchased" } | { type: "declined" } | { type: "error"; error: Error }
   > => {
@@ -3120,7 +3206,9 @@ export const createSuperwall = (opts: CreateSuperwallOptions): Superwall => {
     emit("transaction_start", { product });
     let result: PurchaseResult;
     try {
-      result = await purchaseController.purchase(product);
+      result = await withPendingRecord(product, info, () =>
+        purchaseController.purchase(product),
+      );
     } catch (cause) {
       const err = cause instanceof Error ? cause : new Error(String(cause));
       logViaRuntime("transactions", "controller.purchase threw", err);
@@ -3141,9 +3229,9 @@ export const createSuperwall = (opts: CreateSuperwallOptions): Superwall => {
       return { type: "declined" };
     }
     if (result.type === "pending") {
-      // Caller can listen for transaction_complete on the bus to know
-      // when the controller eventually resolves the pending purchase.
-      return { type: "declined" }; // public API doesn't have a "pending" today
+      // Handed off: the paywall goes back to idle with nothing reported. The
+      // purchase is finished later through `completePendingPurchase()`.
+      return { type: "declined" };
     }
     // failed
     emit("transaction_fail", { product, reason: result.error.message });
@@ -3214,6 +3302,9 @@ export const createSuperwall = (opts: CreateSuperwallOptions): Superwall => {
         }),
     getCustomerInfo: () => Promise.resolve(customerSig.value),
     getEntitlementsToken: () => entitlementsTokenSig.value,
+    getPendingPurchase: () => pendingPurchases.peek(),
+    completePendingPurchase: () => settlePendingPurchase("completed"),
+    abandonPendingPurchase: () => settlePendingPurchase("abandoned"),
   };
 
   const entitlements: EntitlementsNamespace = (() => {

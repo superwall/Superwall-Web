@@ -4449,8 +4449,9 @@ it("real presenter: default handling closes the overlay itself on post_checkout_
 /** Present `checkout` through a stub presenter that hands back its context. */
 const presentCapturingCtx = async (
   purchaseController?: import("./types.ts").PurchaseController,
+  storage: StorageAdapter = newAdapter(),
 ) => {
-  const { fetch } = configFetchRecorder(
+  const { fetch, calls } = configFetchRecorder(
     configResponse({
       triggers: [
         { placementName: "checkout", rules: [{ expression: "", paywallId: "pw_pro" }] },
@@ -4472,7 +4473,7 @@ const presentCapturingCtx = async (
   const sw = createSuperwall({
     apiKey: "pk_test",
     fetch,
-    storage: newAdapter(),
+    storage,
     presenter,
     ...(purchaseController && { purchaseController }),
   });
@@ -4486,7 +4487,7 @@ const presentCapturingCtx = async (
     await registered;
     await sw.dispose();
   };
-  return { sw, ctx: captured, finish };
+  return { sw, ctx: captured, finish, calls };
 };
 
 it("no purchaseController: the paywall keeps its own checkout (no hooks, no flag)", async () => {
@@ -4547,4 +4548,145 @@ it("purchaseController: the paywall's restore runs restorePurchases and the SDK 
   expect(restores).toBe(1);
   expect(seen).toEqual(["restore_start", "restore_fail"]);
   await finish();
+});
+
+// ---------------------------------------------------------------------------
+// Handed-off purchases (a redirect to the developer's own checkout)
+// ---------------------------------------------------------------------------
+
+const handOffProduct = { id: "pro_yearly", store: "stripe" as const, entitlements: [] };
+const controllerAnswering = (
+  result: import("./types.ts").PurchaseResult,
+): import("./types.ts").PurchaseController => ({
+  purchase: async () => result,
+  restorePurchases: async () => ({ type: "restored" }),
+});
+
+/** Poll the collector for one event by name. */
+const postedEvent = async (
+  calls: Array<{ url: string; body: string | undefined }>,
+  name: string,
+) => {
+  const find = () =>
+    calls
+      .filter((c) => c.url.includes("/api/v1/events") && c.body)
+      .flatMap(
+        (c) =>
+          (JSON.parse(c.body!) as {
+            events: Array<{ event_name: string; parameters: Record<string, unknown> }>;
+          }).events,
+      )
+      .filter((e) => e.event_name === name);
+  for (let i = 0; i < 200 && find().length === 0; i++) {
+    await new Promise<void>((r) => setTimeout(r, 5));
+  }
+  await new Promise<void>((r) => setTimeout(r, 20));
+  return find();
+};
+
+it("pending purchase: survives a page load and completes with the paywall's attribution", async () => {
+  const storage = newAdapter();
+  const first = await presentCapturingCtx(controllerAnswering({ type: "pending" }), storage);
+  await first.ctx.purchase!(handOffProduct);
+  // The page navigates away: this instance is gone without a clean finish.
+  await first.finish();
+
+  // The buyer lands back on the success page — a fresh SDK, same storage.
+  const { fetch, calls } = configFetchRecorder(configResponse());
+  const sw = createSuperwall({
+    apiKey: "pk_test",
+    fetch,
+    storage,
+    purchaseController: controllerAnswering({ type: "pending" }),
+  });
+  await sw.ready;
+
+  const pending = await sw.purchases.getPendingPurchase();
+  expect(pending?.product.id).toBe("pro_yearly");
+  expect(pending?.paywallInfo.identifier).toBe("pw_pro");
+  expect(pending?.paywallInfo.presentedByPlacementWithName).toBe("checkout");
+  expect(pending?.paywallInfo.experiment?.id).toBe("exp_checkout_0");
+
+  const completed = await sw.purchases.completePendingPurchase();
+  expect(completed?.product.id).toBe("pro_yearly");
+
+  const posted = await postedEvent(calls, "transaction_complete");
+  expect(posted).toHaveLength(1);
+  expect(JSON.stringify(posted[0]!.parameters)).toContain("pw_pro");
+  expect(JSON.stringify(posted[0]!.parameters)).toContain("exp_checkout_0");
+  expect(await postedEvent(calls, "subscription_start")).toHaveLength(1);
+
+  // Reported once: nothing is left to complete or abandon.
+  expect(await sw.purchases.completePendingPurchase()).toBeNull();
+  expect(await sw.purchases.abandonPendingPurchase()).toBeNull();
+  expect(await sw.purchases.getPendingPurchase()).toBeNull();
+  expect(await postedEvent(calls, "transaction_complete")).toHaveLength(1);
+  await sw.dispose();
+});
+
+it("pending purchase: a controller that never answers (navigated away) still leaves a record", async () => {
+  const storage = newAdapter();
+  const { sw, ctx, finish } = await presentCapturingCtx(
+    { purchase: () => new Promise(() => {}), restorePurchases: async () => ({ type: "restored" }) },
+    storage,
+  );
+  void ctx.purchase!(handOffProduct);
+  await tick();
+  expect((await sw.purchases.getPendingPurchase())?.product.id).toBe("pro_yearly");
+  await finish();
+});
+
+it("pending purchase: abandoning reports transaction_abandon", async () => {
+  const { sw, ctx, finish, calls } = await presentCapturingCtx(
+    controllerAnswering({ type: "pending" }),
+  );
+  await ctx.purchase!(handOffProduct);
+
+  expect((await sw.purchases.abandonPendingPurchase())?.product.id).toBe("pro_yearly");
+  expect(await postedEvent(calls, "transaction_abandon")).toHaveLength(1);
+  expect(await sw.purchases.getPendingPurchase()).toBeNull();
+  await finish();
+});
+
+it("pending purchase: nothing is kept when the controller settles the purchase itself", async () => {
+  for (const result of [
+    { type: "purchased" as const },
+    { type: "cancelled" as const },
+    { type: "failed" as const, error: new Error("declined") },
+  ]) {
+    const { sw, ctx, finish } = await presentCapturingCtx(controllerAnswering(result));
+    await ctx.purchase!(handOffProduct);
+    expect(await sw.purchases.getPendingPurchase()).toBeNull();
+    await finish();
+  }
+});
+
+it("pending purchase: sw.reset() forgets it", async () => {
+  const { sw, ctx, finish } = await presentCapturingCtx(controllerAnswering({ type: "pending" }));
+  await ctx.purchase!(handOffProduct);
+  expect(await sw.purchases.getPendingPurchase()).not.toBeNull();
+  await sw.reset();
+  expect(await sw.purchases.getPendingPurchase()).toBeNull();
+  await finish();
+});
+
+it("pending purchase: a paywall you render yourself hands off the same way", async () => {
+  const sw = makeWithPaywall({ purchaseController: controllerAnswering({ type: "pending" }) });
+  await sw.ready;
+
+  const r = await sw.register({
+    placement: "checkout",
+    paywall: ({ controller }) => {
+      queueMicrotask(async () => {
+        await controller.buy(handOffProduct);
+        controller.close();
+      });
+    },
+  });
+  expect(r.type).toBe("presented");
+
+  const pending = await sw.purchases.getPendingPurchase();
+  expect(pending?.product.id).toBe("pro_yearly");
+  expect(pending?.paywallInfo.presentedByPlacementWithName).toBe("checkout");
+  await sw.dispose();
 });
