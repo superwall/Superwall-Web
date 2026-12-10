@@ -11,6 +11,8 @@ import type {
   PaywallResult,
   PlacementParams,
   Product,
+  PurchaseResult,
+  RestorationResult,
 } from "./types.ts";
 import type { AllSuperwallEvents } from "./events.ts";
 import type { Readable } from "./signal.ts";
@@ -63,6 +65,16 @@ export interface PresentationContext {
    *  the `postCheckout` event and resolves `purchased` on the next
    *  `dismiss()` / close. When absent it closes itself. */
   readonly ownsCheckoutTeardown?: boolean;
+  /** Set only when the developer installed their own `PurchaseController`
+   *  (`createSuperwall({ purchaseController })`): it then replaces the
+   *  paywall's built-in checkout entirely. The presenter calls this for the
+   *  paywall's `purchase` message and reports the outcome back to the
+   *  paywall. Never rejects — a throwing controller resolves `failed`. */
+  readonly purchase?: (product: Product) => Promise<PurchaseResult>;
+  /** Set together with `purchase`: the paywall's `restore` message runs the
+   *  developer's `restorePurchases()`. The SDK publishes the `restore_*`
+   *  events itself, so the presenter must not. Never rejects. */
+  readonly restore?: () => Promise<RestorationResult>;
   /** Bootstrap params injected into the iframe URL so the paywall's SSR
    *  loader can mint the placement token + identify the host. Forwarded
    *  verbatim by the default browser presenter; custom presenters can

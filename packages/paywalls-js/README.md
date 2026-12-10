@@ -347,6 +347,61 @@ URL param is redeemed automatically at startup, so you only need `sw.redeem()`
 for codes that reach you some other way. A custom `purchaseController` skips the
 automatic redeem — call `sw.redeem()` yourself in that case.
 
+## Your own checkout: `purchaseController`
+
+Pass a `purchaseController` to run purchases and restores yourself — your own
+Stripe Checkout, a billing portal, Paddle, anything. It **replaces the
+paywall's built-in Stripe checkout entirely**: the paywall's buy button calls
+your `purchase(product)` and its restore button calls your
+`restorePurchases()`.
+
+```ts
+const sw = createSuperwall({
+  apiKey: "pk_…",
+  purchaseController: {
+    async purchase(product) {
+      // e.g. existing subscribers manage their plan, everyone else checks out
+      const { url } = await myBackend.checkoutOrPortalUrl(product.id);
+      location.assign(url);
+      return { type: "pending" };              // handed off — see below
+    },
+    async restorePurchases() {
+      const active = await myBackend.activeEntitlements();
+      sw.purchases.setSubscriptionStatus(
+        active.length > 0
+          ? { status: "ACTIVE", entitlements: active }
+          : { status: "INACTIVE" },
+      );
+      return { type: "restored" };
+    },
+  },
+});
+```
+
+What `purchase` returns decides what happens next:
+
+| Result | Paywall | Events |
+| --- | --- | --- |
+| `{ type: "purchased" }` | closes; `register()` resolves `purchased` and runs `feature` | `transaction_complete`, `subscription_start` |
+| `{ type: "cancelled" }` | stays up | `transaction_abandon` |
+| `{ type: "pending" }` | stays up | none — use it when you redirect away, or the payment settles later |
+| `{ type: "failed", error }` (or a throw) | stays up | `transaction_fail` |
+
+`restorePurchases` closes the paywall on `restored` and keeps it up on
+`failed`; the SDK fires `restore_start` and `restore_complete` / `restore_fail`.
+
+With your own controller, **access is yours to report**. The SDK doesn't grant
+entitlements after `purchased`, doesn't poll for them, and doesn't redeem a
+`?code=redemption_…` URL param at startup. Call
+`sw.purchases.setSubscriptionStatus(...)` when you know the user's state —
+after a purchase, and on page load when they come back from a redirect.
+
+It also applies to paywalls you render yourself (`register({ paywall })`),
+where `controller.buy(product)` calls the same `purchase`.
+
+> Needs a paywall runtime that honours `hasExternalPurchaseController`. On an
+> older one, a Stripe paywall still opens its own checkout as well.
+
 ## Identity
 
 ```ts

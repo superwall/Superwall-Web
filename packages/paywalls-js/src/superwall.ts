@@ -562,6 +562,8 @@ interface InitPayloadInput {
   };
   /** Already validated (see `validateStripeMetadata`); omitted when empty. */
   stripeMetadata?: Record<string, string>;
+  /** The developer installed their own `PurchaseController`. */
+  hasExternalPurchaseController?: boolean;
   aliasId: string | undefined;
   appUserId: string | undefined;
   deviceId: string | undefined;
@@ -595,6 +597,7 @@ export const buildInitPayload = (input: InitPayloadInput): Record<string, unknow
     userAttributes,
     deviceAttributes,
     stripeMetadata,
+    hasExternalPurchaseController,
   } = input;
   const placementEventId = randomUuid();
   const presentedByEventId = randomUuid();
@@ -686,6 +689,10 @@ export const buildInitPayload = (input: InitPayloadInput): Record<string, unknow
   return {
     placementSessionToken: bootstrap.apiKey,
     clientSurface: bootstrap.clientSurface,
+    // The paywall must not run its own checkout (or prefetch one): it posts
+    // `purchase` / `restore` and waits for the SDK to report the outcome.
+    // Absent otherwise, so paywalls keep their built-in checkout.
+    ...(hasExternalPurchaseController && { hasExternalPurchaseController: true }),
     hostOrigin: bootstrap.hostOrigin ?? "",
     cancelUrl: bootstrap.cancelUrl ?? bootstrap.hostOrigin ?? "",
     apiBase: bootstrap.apiBase,
@@ -2293,6 +2300,7 @@ export const createSuperwall = (opts: CreateSuperwallOptions): Superwall => {
           application,
           bootstrap,
           ...(stripeMetadata && { stripeMetadata }),
+          ...(hasExternalPurchaseController && { hasExternalPurchaseController }),
           aliasId: idSnap?.aliasId as string | undefined,
           appUserId: appUserIdRaw,
           deviceId: idSnap?.vendorId as string | undefined,
@@ -2326,7 +2334,23 @@ export const createSuperwall = (opts: CreateSuperwallOptions): Superwall => {
             closeTrackedByPaywall = true;
           },
           user: attrsSig.value as Record<string, unknown>,
-          device: snapshotDeviceAttributes(idSnap),
+          // A framework paywall reads its setup from these template
+          // variables rather than `#init`, so the flag goes here too.
+          device: {
+            ...snapshotDeviceAttributes(idSnap),
+            ...(hasExternalPurchaseController && { hasExternalPurchaseController }),
+          },
+          ...(hasExternalPurchaseController && {
+            purchase: (product: Product) => purchaseViaController(product),
+            restore: () =>
+              runRestore().then(
+                (r): RestorationResult => r,
+                (cause: unknown): RestorationResult => ({
+                  type: "failed",
+                  error: cause instanceof Error ? cause : new Error(String(cause)),
+                }),
+              ),
+          }),
           onPurchaseEvent: (ev) => {
             paywallPurchaseEventHandlers.forEach((h) => {
               try { h(ev); } catch {}
@@ -3047,6 +3071,23 @@ export const createSuperwall = (opts: CreateSuperwallOptions): Superwall => {
       setSubscriptionStatus: entitlementDeps.setSubscriptionStatus,
       logWarn: entitlementDeps.logWarn,
     });
+
+  /** The developer passed their own controller: it replaces the hosted
+   *  paywall's built-in checkout, not just the custom-paywall `buy()`. */
+  const hasExternalPurchaseController = opts.purchaseController !== undefined;
+
+  /** The hosted paywall's `purchase` message, routed to the developer's
+   *  controller. Never rejects. The presenter reports the transaction events
+   *  (with `paywall_info`), so this doesn't. */
+  const purchaseViaController = async (product: Product): Promise<PurchaseResult> => {
+    try {
+      return await purchaseController.purchase(product);
+    } catch (cause) {
+      const error = cause instanceof Error ? cause : new Error(String(cause));
+      logViaRuntime("transactions", "controller.purchase threw", error);
+      return { type: "failed", error };
+    }
+  };
 
   /** One-shot purchase through the active `PurchaseController`. Internal for
    *  now (see the note on `PurchasesNamespace`): the default controller only

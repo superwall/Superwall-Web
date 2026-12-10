@@ -146,6 +146,12 @@ flip `sw.subscriptionStatus` to `ACTIVE` automatically (via the default
 purchase controller). You don't run checkout or set status yourself — just
 read `sw.subscriptionStatus` / gate on entitlements.
 
+**Your own checkout.** Pass `purchaseController` to `createSuperwall` and the
+paywall's buy and restore buttons call your code instead — it replaces the
+built-in Stripe checkout entirely, and reporting access
+(`sw.purchases.setSubscriptionStatus`) becomes yours. See the
+[`purchaseController` section](./packages/paywalls-js/README.md#your-own-checkout-purchasecontroller).
+
 ### Custom user / placement types
 
 Module augmentation closes the shape — no generics on call sites:

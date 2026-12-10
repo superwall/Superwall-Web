@@ -5,6 +5,10 @@ Versions apply to every published package in lockstep (see `scripts/version.ts`)
 
 ## Unreleased
 
+### Changed
+
+- A custom `purchaseController` now replaces the hosted paywall's checkout entirely. Before, it was only called for paywalls you render yourself (`register({ paywall })`); a Superwall paywall ignored it and ran Stripe regardless. Now the paywall's buy button calls your `purchase(product)`, with the real product from config (store and entitlements), and its restore button calls your `restorePurchases()` instead of closing the paywall as restored without asking. `purchased` closes the paywall and resolves `register()` as purchased; `cancelled` and `failed` keep it up; `pending` keeps it up and reports nothing, for a redirect to your own checkout or billing portal. The SDK tells the paywall through `hasExternalPurchaseController` (in `#init` and `template_variables.device`) and reports each outcome back to it. **The paywall runtime must honour that flag before this is relied on** — an older runtime still opens its own Stripe checkout next to yours. Nothing changes without a `purchaseController`
+
 ### Fixed
 
 - Every request now sends `X-App-Install-Date`, the ISO time of the browser's first `configure()` (the same value as the `$appInstallDate` device attribute). Ingest reads install dates only from this header, so web apps had no install cohorts and install-cohorted dashboard charts, such as Paywall rate, read 0%. The paywall iframe reports its own `paywall_open` through the paywall worker, so its events carry the same date as `x-app-install-date`. The header is left out until the first-seen time is known and only goes to Superwall's own hosts (or a custom environment's). Events sent by earlier versions still have no install date

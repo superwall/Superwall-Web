@@ -4441,3 +4441,110 @@ it("real presenter: default handling closes the overlay itself on post_checkout_
   expect(sw.isPaywallPresented.value).toBe(false);
   await sw.dispose();
 });
+
+// ---------------------------------------------------------------------------
+// A developer PurchaseController replaces the hosted paywall's checkout
+// ---------------------------------------------------------------------------
+
+/** Present `checkout` through a stub presenter that hands back its context. */
+const presentCapturingCtx = async (
+  purchaseController?: import("./types.ts").PurchaseController,
+) => {
+  const { fetch } = configFetchRecorder(
+    configResponse({
+      triggers: [
+        { placementName: "checkout", rules: [{ expression: "", paywallId: "pw_pro" }] },
+      ],
+      paywalls: [
+        { identifier: "pw_pro", url: "https://paywalls.superwall.test/pw_pro" },
+      ],
+    }),
+  );
+  let captured!: import("./presenter.ts").PresentationContext;
+  let close!: (r: PaywallResult) => void;
+  const presenter: PaywallPresenter = {
+    present: (_info, ctx) => {
+      captured = ctx;
+      return new Promise<PaywallResult>((r) => (close = r));
+    },
+    dismiss: () => close({ type: "declined" }),
+  };
+  const sw = createSuperwall({
+    apiKey: "pk_test",
+    fetch,
+    storage: newAdapter(),
+    presenter,
+    ...(purchaseController && { purchaseController }),
+  });
+  await sw.ready;
+  const registered = sw.register({ placement: "checkout" });
+  for (let i = 0; i < 200 && !captured; i++) {
+    await new Promise<void>((r) => setTimeout(r, 5));
+  }
+  const finish = async () => {
+    close({ type: "declined" });
+    await registered;
+    await sw.dispose();
+  };
+  return { sw, ctx: captured, finish };
+};
+
+it("no purchaseController: the paywall keeps its own checkout (no hooks, no flag)", async () => {
+  const { ctx, finish } = await presentCapturingCtx();
+  expect(ctx.purchase).toBeUndefined();
+  expect(ctx.restore).toBeUndefined();
+  expect(ctx.initPayload).not.toHaveProperty("hasExternalPurchaseController");
+  expect(ctx.device).not.toHaveProperty("hasExternalPurchaseController");
+  await finish();
+});
+
+it("purchaseController: the paywall is told to stand down and purchases route to the controller", async () => {
+  const bought: string[] = [];
+  const { ctx, finish } = await presentCapturingCtx({
+    purchase: async (product) => {
+      bought.push(product.id);
+      return { type: "pending" };
+    },
+    restorePurchases: async () => ({ type: "restored" }),
+  });
+  expect(ctx.initPayload?.hasExternalPurchaseController).toBe(true);
+  expect(ctx.device?.hasExternalPurchaseController).toBe(true);
+
+  const product = { id: "pro_yearly", store: "stripe" as const, entitlements: [] };
+  await expect(ctx.purchase!(product)).resolves.toEqual({ type: "pending" });
+  expect(bought).toEqual(["pro_yearly"]);
+  await finish();
+});
+
+it("purchaseController: a throwing purchase resolves failed instead of rejecting", async () => {
+  const { ctx, finish } = await presentCapturingCtx({
+    purchase: async () => {
+      throw new Error("boom");
+    },
+    restorePurchases: async () => ({ type: "restored" }),
+  });
+  const r = await ctx.purchase!({ id: "p", store: "stripe", entitlements: [] });
+  expect(r.type).toBe("failed");
+  if (r.type === "failed") expect(r.error.message).toBe("boom");
+  await finish();
+});
+
+it("purchaseController: the paywall's restore runs restorePurchases and the SDK reports it", async () => {
+  let restores = 0;
+  const { sw, ctx, finish } = await presentCapturingCtx({
+    purchase: async () => ({ type: "cancelled" }),
+    restorePurchases: async () => {
+      restores++;
+      return { type: "failed", error: new Error("nothing to restore") };
+    },
+  });
+  const seen: string[] = [];
+  sw.events.addEventListener("restore_start", () => void seen.push("restore_start"));
+  sw.events.addEventListener("restore_fail", () => void seen.push("restore_fail"));
+
+  const r = await ctx.restore!();
+  expect(r.type).toBe("failed");
+  expect(restores).toBe(1);
+  expect(seen).toEqual(["restore_start", "restore_fail"]);
+  await finish();
+});
