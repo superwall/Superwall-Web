@@ -4490,30 +4490,52 @@ const presentCapturingCtx = async (
   return { sw, ctx: captured, finish, calls };
 };
 
-it("no purchaseController: the paywall keeps its own checkout (no hooks, no flag)", async () => {
+/** The capability list a paywall is shown: `#init`'s `variables.deviceProperties`
+ *  (which the web paywall controller builds `template_variables.device` from)
+ *  and the `device` a framework paywall gets directly. */
+const capabilitiesShown = (ctx: import("./presenter.ts").PresentationContext) => ({
+  init: (
+    (ctx.initPayload?.variables as { deviceProperties: { capabilities: string[] } })
+      .deviceProperties.capabilities
+  ),
+  device: ctx.device?.capabilities as string[],
+});
+
+it("no purchaseController: the paywall keeps its own checkout (no hooks, no capability)", async () => {
   const { ctx, finish } = await presentCapturingCtx();
   expect(ctx.purchase).toBeUndefined();
   expect(ctx.restore).toBeUndefined();
-  expect(ctx.initPayload).not.toHaveProperty("hasExternalPurchaseController");
-  expect(ctx.device).not.toHaveProperty("hasExternalPurchaseController");
+  const shown = capabilitiesShown(ctx);
+  expect(shown.init).not.toContain("external_purchase_controller");
+  expect(shown.device).not.toContain("external_purchase_controller");
   await finish();
 });
 
 it("purchaseController: the paywall is told to stand down and purchases route to the controller", async () => {
-  const bought: string[] = [];
+  const bought: Array<[string, string]> = [];
   const { ctx, finish } = await presentCapturingCtx({
-    purchase: async (product) => {
-      bought.push(product.id);
+    purchase: async (product, context) => {
+      bought.push([product.id, context.customTransactionId]);
       return { type: "pending" };
     },
     restorePurchases: async () => ({ type: "restored" }),
   });
-  expect(ctx.initPayload?.hasExternalPurchaseController).toBe(true);
-  expect(ctx.device?.hasExternalPurchaseController).toBe(true);
+  // Advertised as a capability, next to the SDK's existing ones.
+  const shown = capabilitiesShown(ctx);
+  expect(shown.init).toEqual(expect.arrayContaining(["paywall_event_receiver", "external_purchase_controller"]));
+  expect(shown.device).toContain("external_purchase_controller");
 
   const product = { id: "pro_yearly", store: "stripe" as const, entitlements: [] };
-  await expect(ctx.purchase!(product)).resolves.toEqual({ type: "pending" });
-  expect(bought).toEqual(["pro_yearly"]);
+  const first = await ctx.purchase!(product);
+  const second = await ctx.purchase!(product);
+  expect(first.type).toBe("pending");
+  // Each purchase gets its own lowercase UUID, and the controller is told it.
+  expect(first.customTransactionId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+  expect(second.customTransactionId).not.toBe(first.customTransactionId);
+  expect(bought).toEqual([
+    ["pro_yearly", first.customTransactionId!],
+    ["pro_yearly", second.customTransactionId!],
+  ]);
   await finish();
 });
 
@@ -4587,7 +4609,7 @@ const postedEvent = async (
 it("pending purchase: survives a page load and completes with the paywall's attribution", async () => {
   const storage = newAdapter();
   const first = await presentCapturingCtx(controllerAnswering({ type: "pending" }), storage);
-  await first.ctx.purchase!(handOffProduct);
+  const { customTransactionId } = await first.ctx.purchase!(handOffProduct);
   // The page navigates away: this instance is gone without a clean finish.
   await first.finish();
 
@@ -4606,6 +4628,7 @@ it("pending purchase: survives a page load and completes with the paywall's attr
   expect(pending?.paywallInfo.identifier).toBe("pw_pro");
   expect(pending?.paywallInfo.presentedByPlacementWithName).toBe("checkout");
   expect(pending?.paywallInfo.experiment?.id).toBe("exp_checkout_0");
+  expect(pending?.customTransactionId).toBe(customTransactionId!);
 
   const completed = await sw.purchases.completePendingPurchase();
   expect(completed?.product.id).toBe("pro_yearly");
@@ -4614,6 +4637,8 @@ it("pending purchase: survives a page load and completes with the paywall's attr
   expect(posted).toHaveLength(1);
   expect(JSON.stringify(posted[0]!.parameters)).toContain("pw_pro");
   expect(JSON.stringify(posted[0]!.parameters)).toContain("exp_checkout_0");
+  // The key the server-reported sale is attributed by.
+  expect(posted[0]!.parameters.$original_transaction_identifier).toBe(customTransactionId!);
   expect(await postedEvent(calls, "subscription_start")).toHaveLength(1);
 
   // Reported once: nothing is left to complete or abandon.
@@ -4691,7 +4716,7 @@ it("pending purchase: a paywall you render yourself hands off the same way", asy
   await sw.dispose();
 });
 
-it("pending purchase: completing with details reports what was actually sold", async () => {
+it("pending purchase: completing with details reports the product actually sold, never an amount", async () => {
   const { sw, ctx, finish, calls } = await presentCapturingCtx(
     controllerAnswering({ type: "pending" }),
   );
@@ -4701,8 +4726,9 @@ it("pending purchase: completing with details reports what was actually sold", a
   const completed = await sw.purchases.completePendingPurchase({
     productId: "pro_monthly",
     transactionId: "sub_123",
-    currency: "USD",
-    value: 9.99,
+    // Revenue is not the browser's to report: even if a caller forces an
+    // amount in, it isn't sent.
+    ...({ value: 9999, currency: "USD" } as object),
   });
   expect(completed?.product).toEqual({ id: "pro_monthly", store: "stripe", entitlements: [] });
 
@@ -4711,13 +4737,13 @@ it("pending purchase: completing with details reports what was actually sold", a
     $product_id: "pro_monthly",
     product_identifier: "pro_monthly",
     transaction_id: "sub_123",
-    currency: "USD",
-    value: 9.99,
   });
+  expect(event!.parameters).not.toHaveProperty("value");
+  expect(event!.parameters).not.toHaveProperty("currency");
   await finish();
 });
 
-it("pending purchase: completing without details reports the tapped product and no revenue", async () => {
+it("pending purchase: completing without details reports the tapped product", async () => {
   const { sw, ctx, finish, calls } = await presentCapturingCtx(
     controllerAnswering({ type: "pending" }),
   );
@@ -4729,4 +4755,36 @@ it("pending purchase: completing without details reports the tapped product and 
   expect(event!.parameters).not.toHaveProperty("value");
   expect(event!.parameters).not.toHaveProperty("transaction_id");
   await finish();
+});
+
+it("purchaseController: a paywall you render yourself reports the purchase's id on transaction_complete", async () => {
+  let given = "";
+  const completes: Array<{ original_transaction_identifier?: string }> = [];
+  const sw = makeWithPaywall({
+    purchaseController: {
+      purchase: async (_product, context) => {
+        given = context.customTransactionId;
+        return { type: "purchased" };
+      },
+      restorePurchases: async () => ({ type: "restored" }),
+    },
+  });
+  await sw.ready;
+  sw.events.addEventListener("transaction_complete", (e) =>
+    completes.push((e as CustomEvent).detail),
+  );
+
+  await sw.register({
+    placement: "checkout",
+    paywall: ({ controller }) => {
+      queueMicrotask(() => controller.buy(handOffProduct));
+    },
+  });
+  for (let i = 0; i < 100 && completes.length === 0; i++) await tick();
+
+  expect(given).not.toBe("");
+  expect(completes.map((c) => c.original_transaction_identifier)).toContain(given);
+  // Settled by the controller itself: nothing is left waiting.
+  expect(await sw.purchases.getPendingPurchase()).toBeNull();
+  await sw.dispose();
 });

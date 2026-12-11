@@ -100,12 +100,17 @@ export const toWireParameters = <K extends keyof AllSuperwallEvents>(
         })),
     };
   }
-  const { paywall_info, product, ...rest } = detail as Record<string, unknown> & {
-    paywall_info?: PaywallInfo;
-    product?: { id: string };
-  };
+  const { paywall_info, product, original_transaction_identifier, ...rest } =
+    detail as Record<string, unknown> & {
+      paywall_info?: PaywallInfo;
+      product?: { id: string };
+      original_transaction_identifier?: string;
+    };
   return {
     ...(rest as Record<string, JsonValue>),
+    ...(original_transaction_identifier !== undefined && {
+      $original_transaction_identifier: original_transaction_identifier,
+    }),
     ...(product !== undefined && { $product_id: product.id }),
     ...(paywall_info !== undefined && paywallInfoParameters(paywall_info)),
   };

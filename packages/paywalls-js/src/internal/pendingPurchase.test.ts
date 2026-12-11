@@ -30,12 +30,13 @@ const info: PaywallInfo = {
 it("keeps the attribution and drops the bulky presentation payloads", async () => {
   const { adapter, m } = memory();
   const store = createPendingPurchaseStore(adapter, () => Date.parse("2026-12-10T10:00:00Z"));
-  await store.save(product, info);
+  await store.save(product, info, "txn-1");
 
   const pending = await store.peek();
   expect(pending).toEqual({
     product,
     startedAt: "2026-12-10T10:00:00.000Z",
+    customTransactionId: "txn-1",
     paywallInfo: {
       identifier: "pw_pro",
       name: "Pro",
@@ -51,7 +52,7 @@ it("keeps the attribution and drops the bulky presentation payloads", async () =
 
 it("take hands the record out once", async () => {
   const store = createPendingPurchaseStore(memory().adapter);
-  await store.save(product, info);
+  await store.save(product, info, "txn-1");
   const [a, b] = await Promise.all([store.take(), store.take()]);
   expect(a?.product.id).toBe("pro_yearly");
   expect(b).toBeNull();
@@ -69,7 +70,7 @@ it("a clear issued right after a save wins, even on a slow adapter", async () =>
     remove: async (k) => adapter.remove(k),
   };
   const store = createPendingPurchaseStore(slow);
-  void store.save(product, info);
+  void store.save(product, info, "txn-1");
   void store.clear();
   expect(await store.peek()).toBeNull();
 });
@@ -78,7 +79,7 @@ it("expires after a day and is removed on take", async () => {
   const { adapter, m } = memory();
   let now = Date.parse("2026-12-10T10:00:00Z");
   const store = createPendingPurchaseStore(adapter, () => now);
-  await store.save(product, info);
+  await store.save(product, info, "txn-1");
 
   now += PENDING_PURCHASE_TTL_MS;
   expect((await store.peek())?.product.id).toBe("pro_yearly");
@@ -94,6 +95,12 @@ it("ignores a corrupt record and survives a throwing adapter", async () => {
   expect(await createPendingPurchaseStore(adapter).peek()).toBeNull();
   m.set(STORAGE_KEYS.pendingPurchase, JSON.stringify({ product: {}, startedAt: 1 }));
   expect(await createPendingPurchaseStore(adapter).take()).toBeNull();
+  // A record from before purchases carried an id can't be attributed.
+  m.set(
+    STORAGE_KEYS.pendingPurchase,
+    JSON.stringify({ product, paywallInfo: info, startedAt: new Date().toISOString() }),
+  );
+  expect(await createPendingPurchaseStore(adapter).take()).toBeNull();
 
   const broken: StorageAdapter = {
     get: () => {
@@ -107,7 +114,7 @@ it("ignores a corrupt record and survives a throwing adapter", async () => {
     },
   };
   const store = createPendingPurchaseStore(broken);
-  await store.save(product, info);
+  await store.save(product, info, "txn-1");
   await store.clear();
   expect(await store.peek()).toBeNull();
   expect(await store.take()).toBeNull();

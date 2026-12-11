@@ -49,6 +49,7 @@ const decode = (raw: string | null, now: number): PendingPurchase | null => {
     const v = JSON.parse(raw) as unknown;
     if (!isRecord(v) || !isRecord(v.product) || !isRecord(v.paywallInfo)) return null;
     if (typeof v.product.id !== "string" || typeof v.startedAt !== "string") return null;
+    if (typeof v.customTransactionId !== "string") return null;
     const startedAt = Date.parse(v.startedAt);
     if (Number.isNaN(startedAt) || now - startedAt > PENDING_PURCHASE_TTL_MS) return null;
     return v as unknown as PendingPurchase;
@@ -60,7 +61,7 @@ const decode = (raw: string | null, now: number): PendingPurchase | null => {
 export interface PendingPurchaseStore {
   /** Record a purchase that is about to be handed to the controller. A newer
    *  one replaces an older one. */
-  save(product: Product, paywallInfo: PaywallInfo): Promise<void>;
+  save(product: Product, paywallInfo: PaywallInfo, customTransactionId: string): Promise<void>;
   /** Forget the record (the controller settled, or `sw.reset()`). */
   clear(): Promise<void>;
   /** The record, if there is one and it hasn't expired. */
@@ -83,12 +84,13 @@ export const createPendingPurchaseStore = (
   };
 
   return {
-    save: (product, paywallInfo) =>
+    save: (product, paywallInfo, customTransactionId) =>
       serial(async () => {
         const record: PendingPurchase = {
           product,
           paywallInfo: forStorage(paywallInfo),
           startedAt: new Date(now()).toISOString(),
+          customTransactionId,
         };
         await adapter.set(KEY, JSON.stringify(record));
       }, undefined),

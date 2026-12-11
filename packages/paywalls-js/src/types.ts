@@ -119,26 +119,41 @@ export interface PendingPurchase {
   paywallInfo: PaywallInfo;
   /** ISO time the controller was called. */
   startedAt: string;
+  /** The id your controller was given for this purchase. */
+  customTransactionId: string;
+}
+
+/** What the SDK tells your `PurchaseController` about one purchase. */
+export interface PurchaseContext {
+  /**
+   * Superwall's id for this purchase: a fresh lowercase UUID per call.
+   *
+   * Put it on your checkout (for example as Stripe metadata) and send it
+   * back as `custom_transaction_id` on the custom store event your server
+   * reports for the sale. The SDK reports the same id as the original
+   * transaction of the paywall's `transaction_complete`, which is how the
+   * revenue gets linked to the paywall, placement and experiment that sold
+   * it. Without it the revenue still counts, unattributed.
+   */
+  customTransactionId: string;
 }
 
 /** What your checkout actually sold, passed to
  *  `sw.purchases.completePendingPurchase()`. All optional: the SDK only
  *  knows which buy button was tapped, not what happened on your checkout
- *  page, so anything you leave out is reported as unknown. */
+ *  page. There is no amount here on purpose — revenue is never taken from
+ *  the browser; report it from your server with the purchase's
+ *  `customTransactionId`. */
 export interface PendingPurchaseCompletion {
   /** The product that was bought, when it isn't the one whose button was
    *  tapped (the buyer changed plan on your checkout or billing portal). */
   productId?: string;
   /** Your payment provider's id for the transaction or subscription. */
   transactionId?: string;
-  /** ISO 4217 currency code, e.g. `"USD"`. */
-  currency?: string;
-  /** Amount charged, in `currency` units (`9.99`, not cents). */
-  value?: number;
 }
 
 export interface PurchaseController {
-  purchase(product: Product): Promise<PurchaseResult>;
+  purchase(product: Product, context: PurchaseContext): Promise<PurchaseResult>;
   restorePurchases(): Promise<RestorationResult>;
   /** Optional one-shot lifecycle hook called once `configure()` settles.
    *  The default automatic controller uses it to detect a returning

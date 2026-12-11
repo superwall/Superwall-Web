@@ -62,7 +62,7 @@ it("purchase() resolves on post_checkout_complete and leaves entitlements to the
     id: "pro_yearly",
     store: "stripe",
     entitlements: [],
-  });
+  }, { customTransactionId: "txn-1" });
   // stripe_checkout_complete is in-flight, NOT terminal — should not resolve.
   queueMicrotask(() => {
     stub.fire({
@@ -99,7 +99,7 @@ it("purchase() resolves cancelled on stripe_checkout_abandon", async () => {
     id: "pro_yearly",
     store: "stripe",
     entitlements: [],
-  });
+  }, { customTransactionId: "txn-1" });
   queueMicrotask(() => {
     stub.fire({ type: "abandon", productId: "pro_yearly" });
   });
@@ -115,7 +115,7 @@ it("purchase() ignores events for other products", async () => {
     id: "pro_yearly",
     store: "stripe",
     entitlements: [],
-  });
+  }, { customTransactionId: "txn-1" });
   queueMicrotask(() => {
     stub.fire({
       type: "postCheckout",

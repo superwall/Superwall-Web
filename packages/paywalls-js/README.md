@@ -352,16 +352,17 @@ automatic redeem — call `sw.redeem()` yourself in that case.
 Pass a `purchaseController` to run purchases and restores yourself — your own
 Stripe Checkout, a billing portal, Paddle, anything. It **replaces the
 paywall's built-in Stripe checkout entirely**: the paywall's buy button calls
-your `purchase(product)` and its restore button calls your
+your `purchase(product, context)` and its restore button calls your
 `restorePurchases()`.
 
 ```ts
 const sw = createSuperwall({
   apiKey: "pk_…",
   purchaseController: {
-    async purchase(product) {
-      // e.g. existing subscribers manage their plan, everyone else checks out
-      const { url } = await myBackend.checkoutOrPortalUrl(product.id);
+    async purchase(product, { customTransactionId }) {
+      // e.g. existing subscribers manage their plan, everyone else checks out.
+      // Your backend puts customTransactionId on the checkout it creates.
+      const { url } = await myBackend.checkoutOrPortalUrl(product.id, customTransactionId);
       location.assign(url);
       return { type: "pending" };              // handed off — see below
     },
@@ -390,6 +391,24 @@ What `purchase` returns decides what happens next:
 `restorePurchases` closes the paywall on `restored` and keeps it up on
 `failed`; the SDK fires `restore_start` and `restore_complete` / `restore_fail`.
 
+### Revenue and attribution: `customTransactionId`
+
+Superwall never takes revenue from the browser — anyone can run code there.
+It comes from your server, as custom store events
+(`POST /v2/custom-stores/:custom_store_id/events`) sent with a secret key.
+`customTransactionId` is what ties that revenue to the paywall that sold it:
+
+1. The SDK gives your controller a fresh `customTransactionId` for every
+   purchase.
+2. Carry it through your checkout, for example as Stripe session metadata.
+3. Your server sends it back as `custom_transaction_id` on the sale's
+   `initial_purchase` (or `non_renewing_purchase`) event.
+4. The SDK reports the same id on the paywall's `transaction_complete`.
+
+Superwall joins the two: the revenue, renewals included, is credited to the
+paywall, placement and experiment. Leave the id out and the revenue still
+counts, but unattributed.
+
 ### Redirecting to your checkout
 
 When `purchase` sends the buyer to another page in the same tab, the page
@@ -401,14 +420,12 @@ can finish it:
 ```ts
 // your checkout's success page, once you've confirmed the payment
 const purchase = await sw.purchases.completePendingPurchase({
-  transactionId: session.subscriptionId,   // all optional, from your checkout
-  currency: "USD",
-  value: 9.99,
-  productId: session.productId,            // only if it differs from the button tapped
+  productId: session.productId,   // optional: only if it differs from the button tapped
 });
 if (purchase) {
   sw.purchases.setSubscriptionStatus({ status: "ACTIVE", entitlements });
-  // purchase.product, purchase.paywallInfo — redo what `feature` would have
+  // purchase.product, purchase.paywallInfo, purchase.customTransactionId —
+  // redo what `feature` would have
 }
 
 // your checkout's cancel page
@@ -416,12 +433,11 @@ await sw.purchases.abandonPendingPurchase();
 ```
 
 `completePendingPurchase()` fires `transaction_complete` and
-`subscription_start` with the original paywall's attribution, so the purchase
-counts against the paywall and experiment that earned it. Skip it and the
-paywall records an open with no conversion. The SDK can't see your checkout
-page, so it only knows which buy button was tapped: pass what was actually
-sold, or the purchase is reported for that product with no revenue.
-`abandonPendingPurchase()` fires
+`subscription_start` with the original paywall's attribution and the
+purchase's `customTransactionId`. Skip it and the paywall records an open with
+no conversion, and your server's revenue has nothing to attach to. It reports
+a conversion, not money: it takes no amount, and calling it without a real
+sale behind it adds a conversion with no revenue. `abandonPendingPurchase()` fires
 `transaction_abandon`. Each resolves `null` when there is nothing waiting, so
 calling them on every load of those pages is safe;
 `sw.purchases.getPendingPurchase()` reads the purchase without settling it.
@@ -446,8 +462,9 @@ after a purchase, and on page load when they come back from a redirect.
 It also applies to paywalls you render yourself (`register({ paywall })`),
 where `controller.buy(product)` calls the same `purchase`.
 
-> Needs a paywall runtime that honours `hasExternalPurchaseController`. On an
-> older one, a Stripe paywall still opens its own checkout as well.
+> Needs a paywall runtime that honours the `external_purchase_controller`
+> capability the SDK advertises. On an older one, a Stripe paywall still opens
+> its own checkout and never calls your controller.
 
 ## Identity
 

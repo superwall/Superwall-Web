@@ -69,8 +69,12 @@ export interface PresentationContext {
    *  (`createSuperwall({ purchaseController })`): it then replaces the
    *  paywall's built-in checkout entirely. The presenter calls this for the
    *  paywall's `purchase` message and reports the outcome back to the
-   *  paywall. Never rejects — a throwing controller resolves `failed`. */
-  readonly purchase?: (product: Product) => Promise<PurchaseResult>;
+   *  paywall. Never rejects — a throwing controller resolves `failed`. The
+   *  answer carries the `customTransactionId` the controller was given, to
+   *  report on `transaction_complete`. */
+  readonly purchase?: (
+    product: Product,
+  ) => Promise<PurchaseResult & { readonly customTransactionId?: string }>;
   /** Set together with `purchase`: the paywall's `restore` message runs the
    *  developer's `restorePurchases()`. The SDK publishes the `restore_*`
    *  events itself, so the presenter must not. Never rejects. */

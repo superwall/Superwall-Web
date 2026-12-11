@@ -1626,10 +1626,12 @@ it("a paywall.js ping (no host_controlled) leaves hosting to its controller", as
 
 const infoWithProduct = (): PaywallInfo => ({
   ...stubInfo(),
+  // The paywall's slot mapping: slot name → product id.
+  rawProducts: [{ product: "primary", productId: "pro_yearly" }],
   products: [
     {
       id: "pro_yearly",
-      name: "primary",
+      name: "Pro yearly",
       store: "paddle",
       entitlements: [{ id: "pro", type: "SERVICE_LEVEL", isActive: false }] as never,
     },
@@ -1651,27 +1653,44 @@ const presentWithController = async (
   const iframe = document.querySelector("iframe") as HTMLIFrameElement;
   const outbound = captureOutbound(iframe);
   const sent = () => outbound.flat().map((e) => e.event_name);
-  return { presenter, presentation, iframe, emitted, sent };
+  return { presenter, presentation, iframe, emitted, sent, outbound };
 };
 
 it("purchase message runs the developer's controller with the product from config", async () => {
   const seen: unknown[] = [];
-  const { presentation, iframe, emitted, sent } = await presentWithController({
+  const completes: unknown[] = [];
+  const { presentation, iframe, emitted, outbound } = await presentWithController({
     purchase: async (product) => {
       seen.push(product);
-      return { type: "purchased" };
+      return { type: "purchased", customTransactionId: "txn-1" };
+    },
+    emit: (name, detail) => {
+      emitted.push(name);
+      if (name === "transaction_complete") completes.push(detail);
     },
   });
 
-  // The paywall names the product by its slot.
-  dispatchFromPaywall(iframe, [{ event_name: "purchase", product_identifier: "primary" }]);
+  // As the paywall sends it on web: the slot, and a store-prefixed id that
+  // matches no config product.
+  dispatchFromPaywall(iframe, [
+    { event_name: "purchase", product: "primary", product_identifier: "stripe:pro_yearly" },
+  ]);
 
   await expect(presentation).resolves.toEqual({ type: "purchased", productId: "pro_yearly" });
   expect(seen).toEqual([infoWithProduct().products[0]]);
   expect(emitted).toEqual(
     expect.arrayContaining(["transaction_start", "transaction_complete", "subscription_start"]),
   );
-  expect(sent()).toEqual(["transaction_start", "transaction_complete"]);
+  // Reported with the id the controller was given, for server-side attribution.
+  expect(completes).toHaveLength(1);
+  expect(completes[0]).toMatchObject({
+    product_identifier: "pro_yearly",
+    original_transaction_identifier: "txn-1",
+  });
+  // The paywall is told in its own terms, and only what it acts on.
+  expect(outbound.flat()).toEqual([
+    { event_name: "transaction_complete", product: "primary", product_identifier: "stripe:pro_yearly" },
+  ]);
 });
 
 it("controller purchase with should_dismiss=false keeps the paywall up", async () => {
@@ -1698,7 +1717,7 @@ it("controller cancelled reports an abandon and keeps the paywall up", async () 
 
   expect(emitted).toContain("transaction_abandon");
   expect(emitted).not.toContain("transaction_complete");
-  expect(sent()).toEqual(["transaction_start", "transaction_abandon"]);
+  expect(sent()).toEqual(["transaction_abandon"]);
   expect(document.querySelector("iframe")).not.toBeNull();
   presenter.dismiss();
   await expect(presentation).resolves.toEqual({ type: "declined" });
@@ -1712,7 +1731,7 @@ it("controller pending (a redirect hand-off) is neither an abandon nor a failure
   await flushMessages();
 
   expect(emitted).toEqual(["transaction_start"]);
-  expect(sent()).toEqual(["transaction_start", "transaction_pending"]);
+  expect(sent()).toEqual([]);
   expect(document.querySelector("iframe")).not.toBeNull();
   presenter.dismiss();
   await presentation;
@@ -1737,7 +1756,8 @@ it("controller failure (returned or thrown) reports transaction_fail and keeps t
     await flushMessages();
 
     expect(fails).toEqual(["card declined"]);
-    expect(sent()).toEqual(["transaction_start", "transaction_fail"]);
+    // The paywall has no message for a failure.
+    expect(sent()).toEqual([]);
     expect(document.querySelector("iframe")).not.toBeNull();
     presenter.dismiss();
     await presentation;
@@ -1785,7 +1805,7 @@ it("a controller that settles after the paywall is dismissed still reports the p
   await flushMessages();
   expect(emitted).toContain("transaction_complete");
   // Nothing is posted into a paywall that's gone.
-  expect(sent()).toEqual(["transaction_start"]);
+  expect(sent()).toEqual([]);
 });
 
 it("without a controller, a bare purchase message still does nothing outside test mode", async () => {
@@ -1813,17 +1833,16 @@ it("restore message runs the developer's controller; the SDK, not the presenter,
   await expect(presentation).resolves.toEqual({ type: "restored" });
   expect(calls).toBe(1);
   expect(emitted).toEqual([]);
-  expect(sent()).toEqual(["restore_start", "restore_complete"]);
+  expect(sent()).toEqual([]);
 });
 
 it("a failed controller restore keeps the paywall up", async () => {
-  const { presenter, presentation, iframe, sent } = await presentWithController({
+  const { presenter, presentation, iframe } = await presentWithController({
     restore: async () => ({ type: "failed", error: new Error("nothing to restore") }),
   });
   dispatchFromPaywall(iframe, [{ event_name: "restore" }]);
   await flushMessages();
 
-  expect(sent()).toEqual(["restore_start", "restore_fail"]);
   expect(document.querySelector("iframe")).not.toBeNull();
   presenter.dismiss();
   await expect(presentation).resolves.toEqual({ type: "declined" });
