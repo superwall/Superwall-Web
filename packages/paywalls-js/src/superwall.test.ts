@@ -4690,3 +4690,43 @@ it("pending purchase: a paywall you render yourself hands off the same way", asy
   expect(pending?.paywallInfo.presentedByPlacementWithName).toBe("checkout");
   await sw.dispose();
 });
+
+it("pending purchase: completing with details reports what was actually sold", async () => {
+  const { sw, ctx, finish, calls } = await presentCapturingCtx(
+    controllerAnswering({ type: "pending" }),
+  );
+  await ctx.purchase!(handOffProduct);
+
+  // The buyer switched to the monthly plan on the checkout page.
+  const completed = await sw.purchases.completePendingPurchase({
+    productId: "pro_monthly",
+    transactionId: "sub_123",
+    currency: "USD",
+    value: 9.99,
+  });
+  expect(completed?.product).toEqual({ id: "pro_monthly", store: "stripe", entitlements: [] });
+
+  const [event] = await postedEvent(calls, "transaction_complete");
+  expect(event!.parameters).toMatchObject({
+    $product_id: "pro_monthly",
+    product_identifier: "pro_monthly",
+    transaction_id: "sub_123",
+    currency: "USD",
+    value: 9.99,
+  });
+  await finish();
+});
+
+it("pending purchase: completing without details reports the tapped product and no revenue", async () => {
+  const { sw, ctx, finish, calls } = await presentCapturingCtx(
+    controllerAnswering({ type: "pending" }),
+  );
+  await ctx.purchase!(handOffProduct);
+  await sw.purchases.completePendingPurchase();
+
+  const [event] = await postedEvent(calls, "transaction_complete");
+  expect(event!.parameters).toMatchObject({ $product_id: "pro_yearly" });
+  expect(event!.parameters).not.toHaveProperty("value");
+  expect(event!.parameters).not.toHaveProperty("transaction_id");
+  await finish();
+});

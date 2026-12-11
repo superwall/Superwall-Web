@@ -400,7 +400,12 @@ can finish it:
 
 ```ts
 // your checkout's success page, once you've confirmed the payment
-const purchase = await sw.purchases.completePendingPurchase();
+const purchase = await sw.purchases.completePendingPurchase({
+  transactionId: session.subscriptionId,   // all optional, from your checkout
+  currency: "USD",
+  value: 9.99,
+  productId: session.productId,            // only if it differs from the button tapped
+});
 if (purchase) {
   sw.purchases.setSubscriptionStatus({ status: "ACTIVE", entitlements });
   // purchase.product, purchase.paywallInfo — redo what `feature` would have
@@ -413,7 +418,10 @@ await sw.purchases.abandonPendingPurchase();
 `completePendingPurchase()` fires `transaction_complete` and
 `subscription_start` with the original paywall's attribution, so the purchase
 counts against the paywall and experiment that earned it. Skip it and the
-paywall records an open with no conversion. `abandonPendingPurchase()` fires
+paywall records an open with no conversion. The SDK can't see your checkout
+page, so it only knows which buy button was tapped: pass what was actually
+sold, or the purchase is reported for that product with no revenue.
+`abandonPendingPurchase()` fires
 `transaction_abandon`. Each resolves `null` when there is nothing waiting, so
 calling them on every load of those pages is safe;
 `sw.purchases.getPendingPurchase()` reads the purchase without settling it.

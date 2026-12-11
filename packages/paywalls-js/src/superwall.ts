@@ -54,6 +54,7 @@ import {
   type PaywallSkippedReason,
   type PlacementParams,
   type PendingPurchase,
+  type PendingPurchaseCompletion,
   type PurchaseController,
   type PurchaseResult,
   type RestorationResult,
@@ -348,9 +349,16 @@ export interface PurchasesNamespace {
    * once you know the payment went through. Resolves with the purchase, or
    * `null` when there was none (so calling it twice reports once).
    *
+   * The SDK can't see your checkout: pass `details` to say what was sold —
+   * the transaction id, the amount and currency, and the product if the buyer
+   * ended up with a different one. Without them the purchase is reported for
+   * the product whose button was tapped, with no revenue.
+   *
    * It doesn't grant access — report that with `setSubscriptionStatus`.
    */
-  completePendingPurchase(): Promise<PendingPurchase | null>;
+  completePendingPurchase(
+    details?: PendingPurchaseCompletion,
+  ): Promise<PendingPurchase | null>;
   /**
    * Report the handed-off purchase as given up: fires `transaction_abandon`,
    * then forgets it. Call it on your checkout's cancel page. Resolves with
@@ -3136,9 +3144,19 @@ export const createSuperwall = (opts: CreateSuperwallOptions): Superwall => {
    *  and publish what became of it. */
   const settlePendingPurchase = async (
     outcome: "completed" | "abandoned",
+    details: PendingPurchaseCompletion = {},
   ): Promise<PendingPurchase | null> => {
-    const pending = await pendingPurchases.take();
-    if (!pending) return null;
+    const taken = await pendingPurchases.take();
+    if (!taken) return null;
+    // The buyer may have left the checkout with a different product than the
+    // one they tapped. Prefer the paywall's own entry for it (entitlements).
+    const bought =
+      details.productId !== undefined && details.productId !== taken.product.id
+        ? (taken.paywallInfo.products.find(
+            (p) => p.id === details.productId || p.name === details.productId,
+          ) ?? { id: details.productId, store: taken.product.store, entitlements: [] })
+        : taken.product;
+    const pending: PendingPurchase = { ...taken, product: bought };
     const { product, paywallInfo: paywall_info } = pending;
     runFireAndForget(
       "transactions",
@@ -3150,6 +3168,11 @@ export const createSuperwall = (opts: CreateSuperwallOptions): Superwall => {
             product,
             paywall_info,
             product_identifier: product.id,
+            ...(details.transactionId !== undefined && {
+              transaction_id: details.transactionId,
+            }),
+            ...(details.currency !== undefined && { currency: details.currency }),
+            ...(details.value !== undefined && { value: details.value }),
           });
           yield* bus.publish("subscription_start", { product, paywall_info });
         } else {
@@ -3303,7 +3326,7 @@ export const createSuperwall = (opts: CreateSuperwallOptions): Superwall => {
     getCustomerInfo: () => Promise.resolve(customerSig.value),
     getEntitlementsToken: () => entitlementsTokenSig.value,
     getPendingPurchase: () => pendingPurchases.peek(),
-    completePendingPurchase: () => settlePendingPurchase("completed"),
+    completePendingPurchase: (details) => settlePendingPurchase("completed", details),
     abandonPendingPurchase: () => settlePendingPurchase("abandoned"),
   };
 

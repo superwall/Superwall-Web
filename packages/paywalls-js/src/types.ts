@@ -121,6 +121,22 @@ export interface PendingPurchase {
   startedAt: string;
 }
 
+/** What your checkout actually sold, passed to
+ *  `sw.purchases.completePendingPurchase()`. All optional: the SDK only
+ *  knows which buy button was tapped, not what happened on your checkout
+ *  page, so anything you leave out is reported as unknown. */
+export interface PendingPurchaseCompletion {
+  /** The product that was bought, when it isn't the one whose button was
+   *  tapped (the buyer changed plan on your checkout or billing portal). */
+  productId?: string;
+  /** Your payment provider's id for the transaction or subscription. */
+  transactionId?: string;
+  /** ISO 4217 currency code, e.g. `"USD"`. */
+  currency?: string;
+  /** Amount charged, in `currency` units (`9.99`, not cents). */
+  value?: number;
+}
+
 export interface PurchaseController {
   purchase(product: Product): Promise<PurchaseResult>;
   restorePurchases(): Promise<RestorationResult>;
