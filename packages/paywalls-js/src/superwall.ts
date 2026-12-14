@@ -647,6 +647,10 @@ export const buildInitPayload = (input: InitPayloadInput): Record<string, unknow
         }),
     },
     placementEventId,
+    // `register()` sends the placement event itself, so the paywall app must
+    // leave it out of its open batch. The app honours this only from an SDK
+    // version that really does (paywall-next `sdkTracksPlacement`).
+    sdkTracksPlacement: true,
     identity: { userId, deviceId: deviceId ?? "" },
     userAttributes,
     // The iframe spreads these slices into events as-is, so they must already
@@ -686,6 +690,7 @@ export const buildInitPayload = (input: InitPayloadInput): Record<string, unknow
   return {
     placementSessionToken: bootstrap.apiKey,
     clientSurface: bootstrap.clientSurface,
+    sdkVersion: bootstrap.sdkVersion,
     hostOrigin: bootstrap.hostOrigin ?? "",
     cancelUrl: bootstrap.cancelUrl ?? bootstrap.hostOrigin ?? "",
     apiBase: bootstrap.apiBase,

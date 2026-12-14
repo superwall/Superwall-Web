@@ -115,7 +115,7 @@ describe("createPaywallHost", () => {
         variables: expect.objectContaining({ products: [{ primary: { price: "$49.99" } }] }),
       },
     ]);
-    expect(eventNames()).toEqual(["web_checkout", "trigger_fire", "paywall_open", "user_attributes", "device_attributes"]);
+    expect(eventNames()).toEqual(["trigger_fire", "paywall_open", "user_attributes", "device_attributes"]);
   });
 
   it("opens with defaults when the payload carries no identity, experiment or products", async () => {

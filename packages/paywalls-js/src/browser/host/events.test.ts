@@ -101,9 +101,9 @@ describe("createHostEvents", () => {
       "x-low-power-mode": "false",
       "content-type": "application/json",
     });
-    expect(names()).toEqual(["web_checkout", "trigger_fire", "paywall_open", "user_attributes", "device_attributes"]);
-    const [placement, triggerFire, paywallOpen, attributes, device] = published();
-    expect(placement).toMatchObject({ event_id: "placement-event-1", parameters: { source: "result" } });
+    // No placement event: `register()` sends that one itself.
+    expect(names()).toEqual(["trigger_fire", "paywall_open", "user_attributes", "device_attributes"]);
+    const [triggerFire, paywallOpen, attributes, device] = published();
     expect(triggerFire!.parameters).toMatchObject({
       $experiment_id: "e1",
       $result: "present",
@@ -125,7 +125,7 @@ describe("createHostEvents", () => {
     expect(published().every((event) => typeof event.created_at === "string")).toBe(true);
   });
 
-  it("reports an anonymous user by alias, and an open with no placement or surface metadata", async () => {
+  it("reports an anonymous user by alias, and an open with no surface metadata", async () => {
     createHostEvents(
       context({ hostOrigin: undefined, sdkVersion: undefined } as unknown as Partial<HostEventsContext>, {
         ...COLLECTOR,
@@ -139,9 +139,9 @@ describe("createHostEvents", () => {
     const { init } = requests()[0]!;
     expect(init.headers).toMatchObject({ "x-app-user-id": "$SuperwallAlias:a1" });
     expect(init.headers).not.toHaveProperty("x-alias-id");
-    expect(published()[0]).toMatchObject({ event_name: "", parameters: {} });
-    expect(published()[2]!.parameters).not.toHaveProperty("$host_origin");
-    expect(published()[2]!.parameters).not.toHaveProperty("$sdk_version");
+    expect(published()[0]).toMatchObject({ event_name: "trigger_fire" });
+    expect(published()[1]!.parameters).not.toHaveProperty("$host_origin");
+    expect(published()[1]!.parameters).not.toHaveProperty("$sdk_version");
   });
 
   it("reports closes, merged attribute updates and page views", async () => {

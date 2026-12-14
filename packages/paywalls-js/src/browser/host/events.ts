@@ -5,7 +5,7 @@
 
 import type { Collector } from "./collector.ts";
 import { storePrefixedOf, withoutStorePrefix, type HostedProduct, type ProductVariables } from "./products.ts";
-import { recordOf, type Slice } from "./values.ts";
+import type { Slice } from "./values.ts";
 import { randomUuid } from "../../internal/uuid.ts";
 
 export type CollectorEvent = { event_id?: string; event_name: string; parameters: Slice };
@@ -35,8 +35,8 @@ export type PageView = {
 export type StripeCheckoutState = "prefetch" | "start" | "submit" | "fail" | "abandon" | "complete";
 
 export interface HostEvents {
-  /** `ping`: the placement, `trigger_fire`, `paywall_open`, user and device
-   *  attributes, as one batch. */
+  /** `ping`: `trigger_fire`, `paywall_open`, user and device attributes, as
+   *  one batch. Not the placement: `register()` sends that itself. */
   trackOpen(): void;
   trackClose(): void;
   trackUserAttributes(attributes: Slice): void;
@@ -170,11 +170,6 @@ export const createHostEvents = (context: HostEventsContext): HostEvents => {
       });
       const placement = collector.presentmentSlice.$presented_by_event_name;
       void publish([
-        {
-          event_id: collector.placementEventId,
-          event_name: String(placement ?? ""),
-          parameters: { ...recordOf(collector.placementParamsSlice.$placement_params) },
-        },
         {
           event_name: "trigger_fire",
           parameters: {
