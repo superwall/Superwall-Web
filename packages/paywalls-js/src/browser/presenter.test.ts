@@ -1619,3 +1619,231 @@ it("a paywall.js ping (no host_controlled) leaves hosting to its controller", as
     globalThis.fetch = realFetch;
   }
 });
+
+// ---------------------------------------------------------------------------
+// Developer PurchaseController — replaces the paywall's built-in checkout
+// ---------------------------------------------------------------------------
+
+const infoWithProduct = (): PaywallInfo => ({
+  ...stubInfo(),
+  // The paywall's slot mapping: slot name → product id.
+  rawProducts: [{ product: "primary", productId: "pro_yearly" }],
+  products: [
+    {
+      id: "pro_yearly",
+      name: "Pro yearly",
+      store: "paddle",
+      entitlements: [{ id: "pro", type: "SERVICE_LEVEL", isActive: false }] as never,
+    },
+  ],
+});
+
+/** Present with a controller wired in, with outbound messages recorded. */
+const presentWithController = async (
+  overrides: Partial<PresentationContext>,
+  info: PaywallInfo = infoWithProduct(),
+) => {
+  const emitted: string[] = [];
+  const presenter = createBrowserPresenter();
+  const presentation = presenter.present(
+    info,
+    newCtx({ emit: (name) => void emitted.push(name), ...overrides }),
+  );
+  await tick();
+  const iframe = document.querySelector("iframe") as HTMLIFrameElement;
+  const outbound = captureOutbound(iframe);
+  const sent = () => outbound.flat().map((e) => e.event_name);
+  return { presenter, presentation, iframe, emitted, sent, outbound };
+};
+
+it("purchase message runs the developer's controller with the product from config", async () => {
+  const seen: unknown[] = [];
+  const completes: unknown[] = [];
+  const { presentation, iframe, emitted, outbound } = await presentWithController({
+    purchase: async (product) => {
+      seen.push(product);
+      return { type: "purchased", customTransactionId: "txn-1" };
+    },
+    emit: (name, detail) => {
+      emitted.push(name);
+      if (name === "transaction_complete") completes.push(detail);
+    },
+  });
+
+  // As the paywall sends it on web: the slot, and a store-prefixed id that
+  // matches no config product.
+  dispatchFromPaywall(iframe, [
+    { event_name: "purchase", product: "primary", product_identifier: "stripe:pro_yearly" },
+  ]);
+
+  await expect(presentation).resolves.toEqual({ type: "purchased", productId: "pro_yearly" });
+  expect(seen).toEqual([infoWithProduct().products[0]]);
+  expect(emitted).toEqual(
+    expect.arrayContaining(["transaction_start", "transaction_complete", "subscription_start"]),
+  );
+  // Reported with the id the controller was given, for server-side attribution.
+  expect(completes).toHaveLength(1);
+  expect(completes[0]).toMatchObject({
+    product_identifier: "pro_yearly",
+    original_transaction_identifier: "txn-1",
+  });
+  // The paywall is told in its own terms, and only what it acts on.
+  expect(outbound.flat()).toEqual([
+    { event_name: "transaction_complete", product: "primary", product_identifier: "stripe:pro_yearly" },
+  ]);
+});
+
+it("controller purchase with should_dismiss=false keeps the paywall up", async () => {
+  const { presenter, presentation, iframe, emitted } = await presentWithController({
+    purchase: async () => ({ type: "purchased" }),
+  });
+  dispatchFromPaywall(iframe, [
+    { event_name: "purchase", product_identifier: "pro_yearly", should_dismiss: false },
+  ]);
+  await flushMessages();
+
+  expect(emitted).toContain("transaction_complete");
+  expect(document.querySelector("iframe")).not.toBeNull();
+  presenter.dismiss();
+  await presentation;
+});
+
+it("controller cancelled reports an abandon and keeps the paywall up", async () => {
+  const { presenter, presentation, iframe, emitted, sent } = await presentWithController({
+    purchase: async () => ({ type: "cancelled" }),
+  });
+  dispatchFromPaywall(iframe, [{ event_name: "purchase", product_identifier: "pro_yearly" }]);
+  await flushMessages();
+
+  expect(emitted).toContain("transaction_abandon");
+  expect(emitted).not.toContain("transaction_complete");
+  expect(sent()).toEqual(["transaction_abandon"]);
+  expect(document.querySelector("iframe")).not.toBeNull();
+  presenter.dismiss();
+  await expect(presentation).resolves.toEqual({ type: "declined" });
+});
+
+it("controller pending (a redirect hand-off) is neither an abandon nor a failure", async () => {
+  const { presenter, presentation, iframe, emitted, sent } = await presentWithController({
+    purchase: async () => ({ type: "pending" }),
+  });
+  dispatchFromPaywall(iframe, [{ event_name: "purchase", product_identifier: "pro_yearly" }]);
+  await flushMessages();
+
+  expect(emitted).toEqual(["transaction_start"]);
+  expect(sent()).toEqual([]);
+  expect(document.querySelector("iframe")).not.toBeNull();
+  presenter.dismiss();
+  await presentation;
+});
+
+it("controller failure (returned or thrown) reports transaction_fail and keeps the paywall up", async () => {
+  for (const purchase of [
+    async () => ({ type: "failed" as const, error: new Error("card declined") }),
+    async () => {
+      throw new Error("card declined");
+    },
+  ]) {
+    document.body.innerHTML = "";
+    const fails: unknown[] = [];
+    const { presenter, presentation, iframe, sent } = await presentWithController({
+      purchase,
+      emit: (name, detail) => {
+        if (name === "transaction_fail") fails.push((detail as { error: string }).error);
+      },
+    });
+    dispatchFromPaywall(iframe, [{ event_name: "purchase", product_identifier: "pro_yearly" }]);
+    await flushMessages();
+
+    expect(fails).toEqual(["card declined"]);
+    // The paywall has no message for a failure.
+    expect(sent()).toEqual([]);
+    expect(document.querySelector("iframe")).not.toBeNull();
+    presenter.dismiss();
+    await presentation;
+  }
+});
+
+it("a second purchase tap while the controller runs is dropped", async () => {
+  let calls = 0;
+  let settle!: (r: { type: "cancelled" }) => void;
+  const { presenter, presentation, iframe, emitted } = await presentWithController({
+    purchase: () => {
+      calls++;
+      return new Promise((r) => (settle = r));
+    },
+  });
+  const tap = [{ event_name: "purchase", product_identifier: "pro_yearly" }];
+  dispatchFromPaywall(iframe, tap);
+  dispatchFromPaywall(iframe, tap);
+  await flushMessages();
+  expect(calls).toBe(1);
+  expect(emitted.filter((n) => n === "transaction_start")).toHaveLength(1);
+
+  // Once it settles, the button works again.
+  settle({ type: "cancelled" });
+  await flushMessages();
+  dispatchFromPaywall(iframe, tap);
+  await flushMessages();
+  expect(calls).toBe(2);
+
+  presenter.dismiss();
+  await presentation;
+});
+
+it("a controller that settles after the paywall is dismissed still reports the purchase", async () => {
+  let settle!: (r: { type: "purchased" }) => void;
+  const { presenter, presentation, iframe, emitted, sent } = await presentWithController({
+    purchase: () => new Promise((r) => (settle = r)),
+  });
+  dispatchFromPaywall(iframe, [{ event_name: "purchase", product_identifier: "pro_yearly" }]);
+  await flushMessages();
+  presenter.dismiss();
+  await expect(presentation).resolves.toEqual({ type: "declined" });
+
+  settle({ type: "purchased" });
+  await flushMessages();
+  expect(emitted).toContain("transaction_complete");
+  // Nothing is posted into a paywall that's gone.
+  expect(sent()).toEqual([]);
+});
+
+it("without a controller, a bare purchase message still does nothing outside test mode", async () => {
+  const { presenter, presentation, iframe, emitted, sent } = await presentWithController({});
+  dispatchFromPaywall(iframe, [{ event_name: "purchase", product_identifier: "pro_yearly" }]);
+  await flushMessages();
+
+  expect(emitted).toEqual(["transaction_start"]);
+  expect(sent()).toEqual([]);
+  expect(document.querySelector("iframe")).not.toBeNull();
+  presenter.dismiss();
+  await presentation;
+});
+
+it("restore message runs the developer's controller; the SDK, not the presenter, reports it", async () => {
+  let calls = 0;
+  const { presentation, iframe, emitted, sent } = await presentWithController({
+    restore: async () => {
+      calls++;
+      return { type: "restored" };
+    },
+  });
+  dispatchFromPaywall(iframe, [{ event_name: "restore" }]);
+
+  await expect(presentation).resolves.toEqual({ type: "restored" });
+  expect(calls).toBe(1);
+  expect(emitted).toEqual([]);
+  expect(sent()).toEqual([]);
+});
+
+it("a failed controller restore keeps the paywall up", async () => {
+  const { presenter, presentation, iframe } = await presentWithController({
+    restore: async () => ({ type: "failed", error: new Error("nothing to restore") }),
+  });
+  dispatchFromPaywall(iframe, [{ event_name: "restore" }]);
+  await flushMessages();
+
+  expect(document.querySelector("iframe")).not.toBeNull();
+  presenter.dismiss();
+  await expect(presentation).resolves.toEqual({ type: "declined" });
+});

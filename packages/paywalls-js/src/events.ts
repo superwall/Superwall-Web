@@ -114,6 +114,10 @@ export interface SuperwallEventMap {
      *  doesn't carry it. Absent on test-mode paywalls and any flow that
      *  doesn't produce a Stripe Checkout Session. */
     transaction_id?: string;
+    /** The `customTransactionId` a custom `PurchaseController` was given
+     *  for this purchase. Sent as `$original_transaction_identifier`, the key
+     *  server-reported custom store revenue is attributed by. */
+    original_transaction_identifier?: string;
     /** ISO 4217 currency code (e.g. "USD"). Web-specific revenue data. */
     currency?: string;
     /** Transaction value in `currency` units. Web-specific revenue data. */

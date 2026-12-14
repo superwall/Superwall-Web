@@ -14,7 +14,7 @@ import type {
   PaywallPresenter,
   PresentationContext,
 } from "../presenter.ts";
-import type { JsonValue } from "../types.ts";
+import type { JsonValue, PurchaseResult, RestorationResult } from "../types.ts";
 import { createPaywallHost, type HostMessage, type PaywallHost } from "./host/index.ts";
 import { redemptionCodesOf } from "./host/checkout.ts";
 import { STRIPE_METADATA_QUERY_PARAM } from "../internal/stripeMetadata.ts";
@@ -219,6 +219,12 @@ interface ActivePresentation {
    *  events, the post-checkout lookup. `null` for paywall.js paywalls, whose
    *  controller does all three itself. */
   host: PaywallHost | null;
+  /** A developer `PurchaseController` call is in flight for this paywall
+   *  (`ctx.purchase` / `ctx.restore`). Further `purchase` / `restore`
+   *  messages are dropped until it settles, so a double tap can't start two
+   *  checkouts. */
+  purchasing: boolean;
+  restoring: boolean;
   /** Lifecycle messages that arrived before the paywall's `ping` said
    *  whether it wants a host (a framework paywall reports its entry
    *  `page_view` first); replayed to the host once it exists, else dropped. */
@@ -656,6 +662,8 @@ const mount = (
     resolve,
     ctx,
     completed: null,
+    purchasing: false,
+    restoring: false,
     ready: false,
     pendingDiscountCode: null,
     pendingDiscountOnPosted: null,
@@ -872,6 +880,30 @@ const handleInbound = (
         return;
       }
       case "restore": {
+        // A developer PurchaseController owns restore: the message is an
+        // intent, and the paywall stays up unless the restore succeeds.
+        if (ctx.restore) {
+          if (active.restoring) break;
+          active.restoring = true;
+          void ctx
+            .restore()
+            .catch(
+              (cause: unknown): RestorationResult => ({
+                type: "failed",
+                error: cause instanceof Error ? cause : new Error(String(cause)),
+              }),
+            )
+            .then((outcome) => {
+              active.restoring = false;
+              // A failed restore leaves the paywall up; it has no message
+              // for a restore outcome, and the SDK has published the events.
+              if (outcome.type === "restored") {
+                cleanup();
+                resolve({ type: "restored" });
+              }
+            });
+          break;
+        }
         ctx.emit("restore_start", {});
         ctx.emit("restore_complete", {});
         cleanup();
@@ -894,12 +926,24 @@ const handleInbound = (
           typeof evt["should_dismiss"] === "boolean"
             ? (evt["should_dismiss"] as boolean)
             : true;
-        const product: Product = {
+        // The message names the product twice: `product` is its paywall
+        // slot (`primary`, …) and `product_identifier` its id, which on web
+        // is store-prefixed. Hand the controller the real product from config
+        // when one matches, so it sees the store and entitlements.
+        const slot = typeof evt["product"] === "string" ? (evt["product"] as string) : undefined;
+        const product: Product = productOf(info, productIdentifier, slot) ?? {
           id: productIdentifier,
-          store: "stripe", // TODO: derive from config
+          store: "stripe",
           entitlements: [],
         };
-        handlePurchase(product, options, info, ctx, shouldDismiss, resolve, cleanup);
+        // What the paywall called it, to name it the same way back.
+        const named = {
+          ...(slot !== undefined && { product: slot }),
+          ...(typeof evt["product_identifier"] === "string" && {
+            product_identifier: evt["product_identifier"] as string,
+          }),
+        };
+        handlePurchase(product, options, info, ctx, shouldDismiss, resolve, cleanup, active, named);
         return;
       }
       // Stripe checkout lifecycle from the paywall iframe's WebCheckoutController.
@@ -993,9 +1037,9 @@ const handleInbound = (
       // is the SDK's: entitlements / redemption and teardown.
       //
       // Distinct from the `purchase` case above, which is a bare intent
-      // message from non-Stripe paywalls (the consumer drives their own
-      // checkout and reports state via `sw.purchases.setSubscriptionStatus`).
-      // A Stripe paywall fires both, and only this one is terminal.
+      // message: with a developer `PurchaseController` it runs their checkout
+      // and nothing reaches this case. Without one, a Stripe paywall fires
+      // both, and only this one is terminal.
       case "post_checkout_complete": {
         // The backend emits `transaction_complete` server-side before posting
         // this, so re-emitting it locally would double up consumer events.
@@ -1180,7 +1224,13 @@ const handlePurchase = (
   shouldDismiss: boolean,
   resolve: (r: PaywallResult) => void,
   cleanup: () => void,
+  active: ActivePresentation,
+  /** The product as the paywall's `purchase` message named it. */
+  named: Record<string, unknown> = {},
 ): void => {
+  // One controller call at a time; a second tap while it runs is dropped
+  // before it can report a second `transaction_start`.
+  if (!ctx.testMode && ctx.purchase && active.purchasing) return;
   // The iframe sends `transaction_start` for `purchase` clicks itself.
   ctx.emit(
     "transaction_start",
@@ -1191,12 +1241,15 @@ const handlePurchase = (
     { wireEmit: false },
   );
 
-  const finalize = (kind: "purchased" | "declined") => {
+  const finalize = (kind: "purchased" | "declined", customTransactionId?: string) => {
     if (kind === "purchased") {
       ctx.emit("transaction_complete", {
         product,
         paywall_info: _info,
         product_identifier: product.id,
+        ...(customTransactionId !== undefined && {
+          original_transaction_identifier: customTransactionId,
+        }),
       });
       // Emit `subscription_start` alongside transaction_complete. Web has
       // no trial-detection signal, so consumers that need to distinguish
@@ -1235,11 +1288,77 @@ const handlePurchase = (
     return;
   }
 
-  // Non-test mode: the SDK doesn't run checkout for the bare `purchase`
-  // message. The consumer runs their own checkout (listening for
-  // `transaction_start`) and reports the outcome via
-  // `sw.purchases.setSubscriptionStatus`. The presenter leaves the paywall
-  // open and takes no further action.
+  // A developer PurchaseController replaces the paywall's checkout: run it
+  // and tell the paywall how it went. `transaction_complete` and
+  // `transaction_abandon` are the two outcomes a paywall acts on (its
+  // on-purchase / on-abandon actions); it has none for a failure or a
+  // hand-off, and shows no loader of its own for a host-run purchase.
+  if (ctx.purchase) {
+    active.purchasing = true;
+    const outcome = (event_name: "transaction_complete" | "transaction_abandon") =>
+      postOutcome(active, { event_name, ...named });
+    void ctx
+      .purchase(product)
+      .catch(
+        (cause: unknown): PurchaseResult & { readonly customTransactionId?: string } => ({
+          type: "failed",
+          error: cause instanceof Error ? cause : new Error(String(cause)),
+        }),
+      )
+      .then((result) => {
+        active.purchasing = false;
+        switch (result.type) {
+          case "purchased":
+            outcome("transaction_complete");
+            finalize("purchased", result.customTransactionId);
+            break;
+          case "cancelled":
+            outcome("transaction_abandon");
+            finalize("declined");
+            break;
+          case "pending":
+            // Handed off — a redirect to a hosted checkout or a billing
+            // portal, or a payment that settles later. Not an abandon and
+            // not a failure: nothing is reported and the paywall stays up.
+            break;
+          case "failed":
+            ctx.emit("transaction_fail", {
+              error: result.error.message,
+              paywall_info: _info,
+            });
+            break;
+        }
+      });
+    return;
+  }
+
+  // No controller and not test mode: the SDK doesn't run checkout for the
+  // bare `purchase` message. A Stripe paywall runs its own checkout and
+  // reports it through `stripe_checkout_*` / `post_checkout_complete`.
+};
+
+/** The config product a `purchase` message means: by id, else through the
+ *  paywall's slot mapping (`rawProducts`: slot → product id), else by name. */
+const productOf = (
+  info: PaywallInfo,
+  identifier: string,
+  slot: string | undefined,
+): Product | undefined => {
+  const byId = info.products.find((p) => p.id === identifier);
+  if (byId || slot === undefined) return byId;
+  const mapped = info.rawProducts?.find((r) => r["product"] === slot);
+  const mappedId = mapped?.["productId"] ?? mapped?.["product_id"];
+  return (
+    info.products.find((p) => p.id === mappedId) ??
+    info.products.find((p) => p.name === slot)
+  );
+};
+
+/** Tell the paywall how a developer-run purchase went. Skipped once the
+ *  paywall is gone — a controller can settle after a dismiss. */
+const postOutcome = (a: ActivePresentation, message: Record<string, unknown>): void => {
+  if (!a.iframe.isConnected || !a.iframe.contentWindow) return;
+  postAccept64(a, [message]);
 };
 
 /** Send the templates bundle (API.md §7.2): products + template_variables

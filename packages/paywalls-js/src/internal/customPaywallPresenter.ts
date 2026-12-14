@@ -23,6 +23,7 @@ export interface CustomPaywallDeps {
    *  lifecycle. Returns the resolved outcome. */
   purchase: (
     product: Product,
+    info: PaywallInfo,
   ) => Promise<
     { type: "purchased" } | { type: "declined" } | { type: "error"; error: Error }
   >;
@@ -76,7 +77,7 @@ export const createCustomPaywallPresenter = (
             ...s,
             transaction: { phase: "purchasing", product },
           }));
-          const r = await deps.purchase(product);
+          const r = await deps.purchase(product, info);
           if (r.type === "purchased") {
             stateSig.update((s) => ({ ...s, transaction: { phase: "idle" } }));
             finish({ type: "purchased", productId: product.id });

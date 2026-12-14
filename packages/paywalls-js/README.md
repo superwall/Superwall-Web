@@ -347,6 +347,125 @@ URL param is redeemed automatically at startup, so you only need `sw.redeem()`
 for codes that reach you some other way. A custom `purchaseController` skips the
 automatic redeem — call `sw.redeem()` yourself in that case.
 
+## Your own checkout: `purchaseController`
+
+Pass a `purchaseController` to run purchases and restores yourself — your own
+Stripe Checkout, a billing portal, Paddle, anything. It **replaces the
+paywall's built-in Stripe checkout entirely**: the paywall's buy button calls
+your `purchase(product, context)` and its restore button calls your
+`restorePurchases()`.
+
+```ts
+const sw = createSuperwall({
+  apiKey: "pk_…",
+  purchaseController: {
+    async purchase(product, { customTransactionId }) {
+      // e.g. existing subscribers manage their plan, everyone else checks out.
+      // Your backend puts customTransactionId on the checkout it creates.
+      const { url } = await myBackend.checkoutOrPortalUrl(product.id, customTransactionId);
+      location.assign(url);
+      return { type: "pending" };              // handed off — see below
+    },
+    async restorePurchases() {
+      const active = await myBackend.activeEntitlements();
+      sw.purchases.setSubscriptionStatus(
+        active.length > 0
+          ? { status: "ACTIVE", entitlements: active }
+          : { status: "INACTIVE" },
+      );
+      return { type: "restored" };
+    },
+  },
+});
+```
+
+What `purchase` returns decides what happens next:
+
+| Result | Paywall | Events |
+| --- | --- | --- |
+| `{ type: "purchased" }` | closes; `register()` resolves `purchased` and runs `feature` | `transaction_complete`, `subscription_start` |
+| `{ type: "cancelled" }` | stays up | `transaction_abandon` |
+| `{ type: "pending" }` | stays up | none yet — you handed the purchase off; finish it as below |
+| `{ type: "failed", error }` (or a throw) | stays up | `transaction_fail` |
+
+`restorePurchases` closes the paywall on `restored` and keeps it up on
+`failed`; the SDK fires `restore_start` and `restore_complete` / `restore_fail`.
+
+### Revenue and attribution: `customTransactionId`
+
+Superwall never takes revenue from the browser — anyone can run code there.
+It comes from your server, as custom store events
+(`POST /v2/custom-stores/:custom_store_id/events`) sent with a secret key.
+`customTransactionId` is what ties that revenue to the paywall that sold it:
+
+1. The SDK gives your controller a fresh `customTransactionId` for every
+   purchase.
+2. Carry it through your checkout, for example as Stripe session metadata.
+3. Your server sends it back as `custom_transaction_id` on the sale's
+   `initial_purchase` (or `non_renewing_purchase`) event.
+4. The SDK reports the same id on the paywall's `transaction_complete`.
+
+Superwall joins the two: the revenue, renewals included, is credited to the
+paywall, placement and experiment. Leave the id out and the revenue still
+counts, but unattributed.
+
+### Redirecting to your checkout
+
+When `purchase` sends the buyer to another page in the same tab, the page
+unloads and the paywall goes with it: `register()` never resolves and its
+`feature` never runs. The SDK keeps the purchase — product, paywall,
+placement, experiment — in storage for 24 hours so the page they come back to
+can finish it:
+
+```ts
+// your checkout's success page, once you've confirmed the payment
+const purchase = await sw.purchases.completePendingPurchase({
+  productId: session.productId,   // optional: only if it differs from the button tapped
+});
+if (purchase) {
+  sw.purchases.setSubscriptionStatus({ status: "ACTIVE", entitlements });
+  // purchase.product, purchase.paywallInfo, purchase.customTransactionId —
+  // redo what `feature` would have
+}
+
+// your checkout's cancel page
+await sw.purchases.abandonPendingPurchase();
+```
+
+`completePendingPurchase()` fires `transaction_complete` and
+`subscription_start` with the original paywall's attribution and the
+purchase's `customTransactionId`. Skip it and the paywall records an open with
+no conversion, and your server's revenue has nothing to attach to. It reports
+a conversion, not money: it takes no amount, and calling it without a real
+sale behind it adds a conversion with no revenue. `abandonPendingPurchase()` fires
+`transaction_abandon`. Each resolves `null` when there is nothing waiting, so
+calling them on every load of those pages is safe;
+`sw.purchases.getPendingPurchase()` reads the purchase without settling it.
+
+The record is kept whenever your controller answers `pending`, and also when
+the page navigates away before it answers — so `location.assign(url)` with no
+`return` works too.
+
+If you can open checkout in a new tab or a popup instead, don't answer
+`pending`: keep the `purchase` promise open until your backend confirms the
+payment, then resolve `{ type: "purchased" }`. The page never unloads, so the
+paywall closes, the events fire and `feature` runs with no return-page code.
+
+### Access
+
+With your own controller, **access is yours to report**. The SDK doesn't grant
+entitlements after `purchased`, doesn't poll for them, and doesn't redeem a
+`?code=redemption_…` URL param at startup. Call
+`sw.purchases.setSubscriptionStatus(...)` when you know the user's state —
+after a purchase, and on page load when they come back from a redirect.
+
+It also applies to paywalls you render yourself (`register({ paywall })`),
+where `controller.buy(product)` calls the same `purchase`.
+
+> Needs a paywall runtime that honours the `external_purchase_controller`
+> capability the SDK advertises. On an older one, a Stripe paywall still opens
+> its own checkout and never calls your controller.
+
 ## Identity
 
 ```ts
