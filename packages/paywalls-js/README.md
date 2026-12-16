@@ -186,6 +186,21 @@ sw.events.addEventListener("discount_redeem_fail", (e) => {
 });
 ```
 
+To apply a code without calling `redeemDiscount()`, pass it as the
+`sw_promotion_code` placement param. The paywall redeems it itself each time it
+is presented:
+
+```ts
+await sw.register({
+  placement: "campaign_trigger",
+  params: { sw_promotion_code: "SUMMER20" },
+});
+```
+
+It goes through the same redemption as `redeemDiscount()`, so the events below
+fire for it too. A code the shopper redeems in the paywall takes precedence over
+the param.
+
 Redemptions surface as the wire-bound `discount_redeem_complete` /
 `discount_redeem_fail` events (mirroring `transaction_complete` /
 `transaction_fail`) — they POST to the collector for analytics, hit the
