@@ -158,6 +158,10 @@ it("buildInitPayload includes all controller-required slices + resolveVariables:
     "x-sdk-version": "1.0.0",
   });
   expect((c["placementEventId"] as string).length).toBeGreaterThan(0);
+  // Tells the paywall app that register() reports the placement event, so
+  // the app leaves it out of its open batch. The app also checks the version.
+  expect(c["sdkTracksPlacement"]).toBe(true);
+  expect(payload["sdkVersion"]).toBe("1.0.0");
   expect((c["identity"] as { userId: { type: string } }).userId.type).toBe(
     "aliasId",
   );
