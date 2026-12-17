@@ -394,19 +394,40 @@ What `purchase` returns decides what happens next:
 ### Revenue and attribution: `customTransactionId`
 
 Superwall never takes revenue from the browser — anyone can run code there.
-It comes from your server, as custom store events
-(`POST /v2/custom-stores/:custom_store_id/events`) sent with a secret key.
-`customTransactionId` is what ties that revenue to the paywall that sold it:
+It comes from your billing provider or your server. `customTransactionId` is
+what ties that revenue to the paywall that sold it: the SDK gives your
+controller a fresh one for every purchase and reports the same id on the
+paywall's `transaction_complete`. How the revenue side carries it back depends
+on your checkout:
 
-1. The SDK gives your controller a fresh `customTransactionId` for every
-   purchase.
-2. Carry it through your checkout, for example as Stripe session metadata.
-3. Your server sends it back as `custom_transaction_id` on the sale's
-   `initial_purchase` (or `non_renewing_purchase`) event.
-4. The SDK reports the same id on the paywall's `transaction_complete`.
+**Your own Stripe checkout, on the Stripe account connected to Superwall** (with
+outside purchase tracking on). Put the id on the subscription's metadata; Stripe's
+webhooks bring the revenue, renewals and refunds, with nothing else to send:
 
-Superwall joins the two: the revenue, renewals included, is credited to the
-paywall, placement and experiment. Leave the id out and the revenue still
+```ts
+// your server, creating the Checkout Session the controller redirects to
+await stripe.checkout.sessions.create({
+  mode: "subscription",
+  // ...your existing options
+  subscription_data: {
+    metadata: {
+      superwall_custom_transaction_id: customTransactionId,
+      // plus the user id field your outside purchase tracking reads
+    },
+  },
+});
+```
+
+Use `subscription_data.metadata`: the Checkout Session's own `metadata` is not
+copied onto the subscription. One-time payments are not tracked this way.
+
+**Paddle, Polar or any other billing system.** Report the sale from your server
+as custom store events (`POST /v2/custom-stores/:custom_store_id/events`, with a
+secret key), sending the id back as `custom_transaction_id` on the
+`initial_purchase` (or `non_renewing_purchase`) event.
+
+Either way the revenue, renewals included, is credited to the paywall,
+placement and experiment that sold it. Leave the id out and the revenue still
 counts, but unattributed.
 
 ### Redirecting to your checkout
