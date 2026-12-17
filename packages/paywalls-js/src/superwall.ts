@@ -2049,6 +2049,10 @@ export const createSuperwall = (opts: CreateSuperwallOptions): Superwall => {
   const registerPlacement: Superwall["register"] = async (args) => {
       const { placement, params, handler, feature } = args;
       currentPresentationId = asPresentationId(randomUuid());
+      // Sends the placement itself as an event (once per call) — parity with
+      // the mobile SDKs, where `register` tracks the placement by name. Null
+      // until the call is past validation + the identity gate.
+      let trackPlacement: (() => void) | null = null;
       try {
         // Validate up front so a bad value fails before any work or events,
         // and snapshot it so later mutation can't change what is sent.
@@ -2056,6 +2060,22 @@ export const createSuperwall = (opts: CreateSuperwallOptions): Superwall => {
         // Block until identity is Ready — closes the race where an
         // in-flight identify/reset/configure lets audience eval read stale data.
         await runtime.runPromise(IdentityService.awaitReady());
+        let placementTracked = false;
+        trackPlacement = () => {
+          if (placementTracked || _isOptedOut) return;
+          placementTracked = true;
+          runFireAndForget(
+            "placements",
+            `register(${placement}): placement event publish failed`,
+            Effect.gen(function* () {
+              const bus = yield* EventBus;
+              yield* bus.publishCustom(
+                placement,
+                (params ?? {}) as Record<string, JsonValue>,
+              );
+            }),
+          );
+        };
         // Single-paywall invariant — reject before invoking the presenter.
         if (presentedSig.value) {
           const current = latestPaywallSig.value;
@@ -2100,6 +2120,11 @@ export const createSuperwall = (opts: CreateSuperwallOptions): Superwall => {
         const decision = await runtime.runPromise(
           evaluatePlacement(placement, (params ?? {}) as PlacementParams),
         );
+        // After evaluation, not before: publishing records the placement in
+        // the computed-properties history, and a `daysSince_<placement>` rule
+        // must see the PREVIOUS register, not this one. Every exit above
+        // (subscribed, already presented, no config) is covered by `finally`.
+        trackPlacement();
 
         // Resolve the presenter for THIS call before any event goes out:
         //   args.presenter (full override) > args.paywall (custom renderer)
@@ -2527,6 +2552,9 @@ export const createSuperwall = (opts: CreateSuperwallOptions): Superwall => {
         }
         throw err;
       } finally {
+        // Covers the exits that never reach a decision (subscribed, already
+        // presented, no config); a no-op when the decision path already sent it.
+        trackPlacement?.();
         // Always clear so subsequent non-register events don't leak the id.
         currentPresentationId = null;
       }

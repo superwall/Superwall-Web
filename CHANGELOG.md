@@ -7,6 +7,7 @@ Versions apply to every published package in lockstep (see `scripts/version.ts`)
 
 ### Fixed
 
+- `sw.register()` now sends the placement itself as an event, named after the placement and carrying `params`, as the mobile SDKs do. Before, the only trace of a register was `trigger_fire`, and a subscribed user or a placement missing from config sent nothing at all, so placement counts under-reported. The event goes to the collector, `sw.events` listeners and `delegate.onEvent`, once per call and whatever the outcome; it is recorded after audience evaluation, so a `daysSince_<placement>` rule still measures from the previous register. If you already call `sw.track(placement)` next to `register()`, drop it or the event is counted twice
 - Every request now sends `X-App-Install-Date`, the ISO time of the browser's first `configure()` (the same value as the `$appInstallDate` device attribute). Ingest reads install dates only from this header, so web apps had no install cohorts and install-cohorted dashboard charts, such as Paywall rate, read 0%. The paywall iframe reports its own `paywall_open` through the paywall worker, so its events carry the same date as `x-app-install-date`. The header is left out until the first-seen time is known and only goes to Superwall's own hosts (or a custom environment's). Events sent by earlier versions still have no install date
 
 ## 0.3.5 — 2026-11-24
